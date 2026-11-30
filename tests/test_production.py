@@ -46,13 +46,13 @@ async def test_engine_replay_returns_cached_decision(tmp_path) -> None:
         model=replace(config.model, checkpoint=str(tmp_path / "missing.pt")),
         policy=replace(
             config.policy,
-            allow_threshold=.99,
-            step_up_threshold=.991,
-            review_threshold=.992,
-            throttle_threshold=.993,
-            soft_decline_threshold=.994,
-            quarantine_threshold=.995,
-            terminate_threshold=.996,
+            allow_threshold=0.99,
+            step_up_threshold=0.991,
+            review_threshold=0.992,
+            throttle_threshold=0.993,
+            soft_decline_threshold=0.994,
+            quarantine_threshold=0.995,
+            terminate_threshold=0.996,
             firewall_audit_path=str(tmp_path / "fw.jsonl"),
         ),
         log_path=str(tmp_path / "decisions.jsonl"),
@@ -92,9 +92,7 @@ def _decision(policy: PolicyEngine, score: float):
 
 
 def test_decision_ladder_actions(tmp_path) -> None:
-    policy = PolicyEngine(
-        load_config("configs/default.yaml").policy
-    )
+    policy = PolicyEngine(load_config("configs/default.yaml").policy)
     assert _decision(policy, 0.1).action == Action.ALLOW
     assert _decision(policy, 0.46).action == Action.STEP_UP
     assert _decision(policy, 0.57).action == Action.REVIEW

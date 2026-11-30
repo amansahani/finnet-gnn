@@ -82,7 +82,9 @@ class Metrics:
 
     def quantile(self, name: str, q: float) -> float:
         with self._lock:
-            values = [h.quantile(q) for (metric, _), h in self._histograms.items() if metric == name]
+            values = [
+                h.quantile(q) for (metric, _), h in self._histograms.items() if metric == name
+            ]
         return max(values, default=0.0)
 
     def counter_value(self, name: str, **labels: str) -> float:
@@ -115,9 +117,7 @@ class Metrics:
                 for index, bound in enumerate(hist.buckets):
                     cumulative += hist.counts[index]
                     bucket_labels = {**label_dict, "le": str(bound)}
-                    lines.append(
-                        f"{name}_bucket{_labels_to_text(bucket_labels)} {cumulative}"
-                    )
+                    lines.append(f"{name}_bucket{_labels_to_text(bucket_labels)} {cumulative}")
                 cumulative += hist.counts[-1]
                 bucket_labels = {**label_dict, "le": "+Inf"}
                 lines.append(f"{name}_bucket{_labels_to_text(bucket_labels)} {cumulative}")
@@ -165,7 +165,11 @@ async def start_metrics_server(
                 line = await asyncio.wait_for(reader.readline(), timeout=5.0)
                 if line in {b"\r\n", b"\n", b""}:
                     break
-            path = request_line.decode("latin-1").split(" ")[1] if " " in request_line.decode("latin-1") else "/"
+            path = (
+                request_line.decode("latin-1").split(" ")[1]
+                if " " in request_line.decode("latin-1")
+                else "/"
+            )
             if path == "/metrics":
                 body = metrics.render_prometheus().encode()
                 ctype = "text/plain; version=0.0.4"

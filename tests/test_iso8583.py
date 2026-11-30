@@ -58,9 +58,7 @@ def test_framing(codec: ISO8583Codec) -> None:
 
 def test_response_construction(codec: ISO8583Codec) -> None:
     request = sample_message()
-    response = codec.make_response(
-        request, "00", action="ALLOW", score=0.1, reason="ok"
-    )
+    response = codec.make_response(request, "00", action="ALLOW", score=0.1, reason="ok")
     assert response.mti == "0210"
     assert response.response_code == "00"
     assert response.fields[2] == request.fields[2]
@@ -93,9 +91,7 @@ def test_subnet_mapping() -> None:
 
 
 def test_client_network_claim() -> None:
-    message = ISO8583Message(
-        "0200", {61: "subnet=127.100.1.0/24;src_ip=127.100.1.22"}
-    )
+    message = ISO8583Message("0200", {61: "subnet=127.100.1.0/24;src_ip=127.100.1.22"})
     src_ip, subnet = client_network_claim(message)
     assert src_ip == "127.100.1.22"
     assert subnet == "127.100.1.0/24"

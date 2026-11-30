@@ -81,5 +81,11 @@ def test_reference_profile_passes_with_files(tmp_path: Path) -> None:
         policy=replace(config.policy, fail_open_on_timeout=False),
         model=replace(config.model, checkpoint=str(model)),
         data=replace(config.data, pan_salt="unique-test-salt"),
+        metrics_path=str(tmp_path / "metrics.json"),
     )
     enforce_runtime_guard(config)
+
+    metrics = tmp_path / "metrics.json"
+    metrics.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="metrics_path"):
+        enforce_runtime_guard(config)

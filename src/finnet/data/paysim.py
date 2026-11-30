@@ -71,7 +71,9 @@ def load_paysim(
         label = int(values.get("isFraud", 0) or 0)
         attack_type = str(values.get("type", "normal")) if label else "normal"
         timestamp = float(values.get("step", 0) or 0) * 3600.0
-        payload = f"paysim:{origin}:{destination}:{attack_type}:{amount:.2f}:{timestamp:.0f}".encode()
+        payload = (
+            f"paysim:{origin}:{destination}:{attack_type}:{amount:.2f}:{timestamp:.0f}".encode()
+        )
         events.append(
             TransactionEvent(
                 event_id=f"paysim_{index}_{_hex(f'{origin}:{destination}:{timestamp}', 8)}",

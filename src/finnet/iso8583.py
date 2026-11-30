@@ -74,7 +74,9 @@ FIELD_SPECS: dict[int, FieldSpec] = {
     55: FieldSpec(55, "emv_data", "lllvar", 999),
     60: FieldSpec(60, "private_60", "lllvar", 999, description="Gateway decision metadata"),
     61: FieldSpec(61, "private_61", "lllvar", 999),
-    62: FieldSpec(62, "private_62", "lllvar", 999, description="Client send timestamp / flow metadata"),
+    62: FieldSpec(
+        62, "private_62", "lllvar", 999, description="Client send timestamp / flow metadata"
+    ),
     63: FieldSpec(63, "private_63", "lllvar", 999),
     64: FieldSpec(64, "mac", "fixed", 8, binary=True),
     70: FieldSpec(70, "network_management_code", "fixed", 3),
@@ -241,7 +243,9 @@ class ISO8583Codec:
         return self.decode(frame[2:])
 
     # ------------------------------------------------------------------ encode
-    def encode(self, message: ISO8583Message | str, fields: dict[int, str | bytes] | None = None) -> bytes:
+    def encode(
+        self, message: ISO8583Message | str, fields: dict[int, str | bytes] | None = None
+    ) -> bytes:
         if isinstance(message, ISO8583Message):
             mti, values = message.mti, message.fields
         else:
@@ -268,7 +272,9 @@ class ISO8583Codec:
             out.extend(self._write_field(values[number], spec))
         return bytes(out)
 
-    def encode_frame(self, message: ISO8583Message | str, fields: dict[int, str | bytes] | None = None) -> bytes:
+    def encode_frame(
+        self, message: ISO8583Message | str, fields: dict[int, str | bytes] | None = None
+    ) -> bytes:
         payload = self.encode(message, fields)
         if len(payload) > 65_535:
             raise ISO8583Error(f"payload exceeds 2-byte frame limit: {len(payload)}")

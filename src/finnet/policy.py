@@ -1,4 +1,4 @@
-"""Closed-loop mitigation policy: allow, throttle, quarantine, terminate."""
+"""Closed-loop mitigation policy with a risk-ordered decision ladder."""
 
 from __future__ import annotations
 

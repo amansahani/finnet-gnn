@@ -32,9 +32,7 @@ def test_allow_and_throttle(tmp_path) -> None:
     now = time.monotonic()
     allow = policy.decide(subnet="192.0.2.0/24", score=0.1, telemetry=telemetry(), now=now)
     assert allow.action == Action.ALLOW
-    throttle = policy.decide(
-        subnet="192.0.2.0/24", score=0.5, telemetry=telemetry(), now=now
-    )
+    throttle = policy.decide(subnet="192.0.2.0/24", score=0.5, telemetry=telemetry(), now=now)
     assert throttle.action == Action.THROTTLE
     assert throttle.delay_ms >= 1.0
 
@@ -53,9 +51,7 @@ def test_token_exhaustion_terminates_and_quarantines(tmp_path) -> None:
 def test_quarantine_threshold_and_ttl(tmp_path) -> None:
     policy = make_policy(tmp_path, quarantine_ttl_s=2.0)
     now = time.monotonic()
-    decision = policy.decide(
-        subnet="198.51.100.0/24", score=0.8, telemetry=telemetry(), now=now
-    )
+    decision = policy.decide(subnet="198.51.100.0/24", score=0.8, telemetry=telemetry(), now=now)
     assert decision.action == Action.QUARANTINE
     assert policy.precheck("198.51.100.0/24", now=now) is not None
     assert policy.precheck("198.51.100.0/24", now=now + 3.0) is None
@@ -68,9 +64,7 @@ def test_repeat_offender_promoted(tmp_path) -> None:
     policy = make_policy(tmp_path, violations_to_quarantine=2, token_capacity=10)
     now = time.monotonic()
     for _ in range(2):
-        decision = policy.decide(
-            subnet="203.0.113.0/24", score=0.5, telemetry=telemetry(), now=now
-        )
+        decision = policy.decide(subnet="203.0.113.0/24", score=0.5, telemetry=telemetry(), now=now)
     assert decision.action == Action.QUARANTINE
 
 

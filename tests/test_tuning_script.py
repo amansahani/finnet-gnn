@@ -24,9 +24,7 @@ def test_model_config_preserves_gateway_flags() -> None:
             temporal_memory=temporal_memory,
         ),
     )
-    tuned = model_config(
-        configured, {"lr": 0.001, "hidden_dim": 32, "dropout": 0.0}
-    )
+    tuned = model_config(configured, {"lr": 0.001, "hidden_dim": 32, "dropout": 0.0})
     assert tuned.model.temporal_memory is True
     assert tuned.model.risk_gate is True
     assert tuned.model.temporal_encoding is True

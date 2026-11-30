@@ -107,9 +107,7 @@ def collate_graphs(items: Sequence[GraphSample]) -> dict[str, torch.Tensor]:
         edge_parts.append(snapshot.edge_index + node_offset)
         etype_parts.append(snapshot.edge_type)
         eweight_parts.append(snapshot.edge_weight)
-        time_parts.append(
-            np.full(snapshot.num_nodes, snapshot.time_phase, dtype=np.float32)
-        )
+        time_parts.append(np.full(snapshot.num_nodes, snapshot.time_phase, dtype=np.float32))
         if snapshot.history is None:
             from .history import HISTORY_FEATURE_DIM, HISTORY_LENGTH
 
@@ -244,7 +242,12 @@ def split_events_entity_holdout(
             test.append(event)
         else:
             train.append(event)
-    if not train or not test or not any(event.label for event in test) or not any(event.label for event in train):
+    if (
+        not train
+        or not test
+        or not any(event.label for event in test)
+        or not any(event.label for event in train)
+    ):
         return split_events_time(events, train_fraction)
     return train, test
 
@@ -460,9 +463,7 @@ def train_from_events(
         if progress:
             progress(f"epoch {epoch:02d}/{model_config.epochs} loss={mean_loss:.4f}")
 
-    probabilities, labels = evaluate_model(
-        model, test_samples, batch_size=256, device=device
-    )
+    probabilities, labels = evaluate_model(model, test_samples, batch_size=256, device=device)
     metrics = compute_metrics(
         probabilities,
         labels,

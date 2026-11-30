@@ -56,7 +56,13 @@ def test_rejection_simulation_is_seeded_and_weighted() -> None:
 
 def test_attack_transforms_preserve_fraud_labels() -> None:
     events = _events(900, seed=5)
-    for attack in ("amount_noise", "merchant_rotation", "device_rotation", "subnet_hopping", "amount_split"):
+    for attack in (
+        "amount_noise",
+        "merchant_rotation",
+        "device_rotation",
+        "subnet_hopping",
+        "amount_split",
+    ):
         transformed = apply_attack(events, attack, seed=99)
         assert len(transformed) >= len(events)
         assert sum(event.label for event in transformed) >= sum(event.label for event in events)

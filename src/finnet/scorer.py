@@ -112,8 +112,8 @@ class RiskScorer:
 
     def _gnn_score(self, snapshot: GraphSnapshot) -> float:
         assert self.model is not None
-        x, types, edge_index, edge_type, edge_weight, target, time_phase, history, history_mask = _snapshot_tensors(
-            snapshot, self.device
+        x, types, edge_index, edge_type, edge_weight, target, time_phase, history, history_mask = (
+            _snapshot_tensors(snapshot, self.device)
         )
         with torch.no_grad():
             logits = self.model(
@@ -135,8 +135,8 @@ class RiskScorer:
     def explain(self, snapshot: GraphSnapshot, top_k: int = 6) -> list[ExplanationItem]:
         if self.model is None:
             return []
-        x, types, edge_index, edge_type, edge_weight, target, time_phase, history, history_mask = _snapshot_tensors(
-            snapshot, self.device
+        x, types, edge_index, edge_type, edge_weight, target, time_phase, history, history_mask = (
+            _snapshot_tensors(snapshot, self.device)
         )
         x = x.detach().clone().requires_grad_(True)
         self.model.zero_grad(set_to_none=True)

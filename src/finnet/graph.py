@@ -297,9 +297,7 @@ class DynamicTransactionGraph:
                     etype.append(int(edge.relation))
                     eweight.append(edge.weight)
             edge_index = (
-                np.asarray([src, dst], dtype=np.int64)
-                if src
-                else np.zeros((2, 0), dtype=np.int64)
+                np.asarray([src, dst], dtype=np.int64) if src else np.zeros((2, 0), dtype=np.int64)
             )
             community_ids = np.zeros(len(selected), dtype=np.int64)
             for node_id, index in local.items():
@@ -359,10 +357,7 @@ class DynamicTransactionGraph:
 
     def feature_vector(self, snapshot: GraphSnapshot) -> dict[str, float]:
         values = snapshot.x[snapshot.target_index]
-        return {
-            name: float(value)
-            for name, value in zip(NODE_FEATURE_NAMES, values, strict=True)
-        }
+        return {name: float(value) for name, value in zip(NODE_FEATURE_NAMES, values, strict=True)}
 
     # ------------------------------------------------------------------ internals
     def _get_or_create_locked(self, node_type: NodeType, key: str, at: float) -> NodeState:
@@ -445,12 +440,10 @@ class DynamicTransactionGraph:
             f"card:{event.card_token}",
         )
 
-    def _history_locked(
-        self, event: TransactionEvent
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def _history_locked(self, event: TransactionEvent) -> tuple[np.ndarray, np.ndarray]:
         selected: dict[str, HistoryEntry] = {}
         for key in self._history_keys(event):
-            for entry in self._history.get(key, ()): 
+            for entry in self._history.get(key, ()):
                 selected[entry.event_id] = entry
         return normalized_histories(selected.values(), HISTORY_LENGTH)
 

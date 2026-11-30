@@ -124,9 +124,7 @@ class SyntheticGenerator:
         return events
 
     # ------------------------------------------------------------------- fraud
-    def _fraud_events(
-        self, count: int, start: float, horizon: float
-    ) -> list[TransactionEvent]:
+    def _fraud_events(self, count: int, start: float, horizon: float) -> list[TransactionEvent]:
         carding_n = int(count * 0.42)
         botnet_n = int(count * 0.36)
         takeover_n = count - carding_n - botnet_n
@@ -136,9 +134,7 @@ class SyntheticGenerator:
         events.extend(self._takeover(takeover_n, start, horizon))
         return events
 
-    def _card_testing(
-        self, count: int, start: float, horizon: float
-    ) -> list[TransactionEvent]:
+    def _card_testing(self, count: int, start: float, horizon: float) -> list[TransactionEvent]:
         events: list[TransactionEvent] = []
         bots = 6
         waves = 4
@@ -174,9 +170,7 @@ class SyntheticGenerator:
                 produced += 1
         return events
 
-    def _botnet(
-        self, count: int, start: float, horizon: float
-    ) -> list[TransactionEvent]:
+    def _botnet(self, count: int, start: float, horizon: float) -> list[TransactionEvent]:
         events: list[TransactionEvent] = []
         bots = 30
         waves = 3
@@ -213,9 +207,7 @@ class SyntheticGenerator:
                 produced += 1
         return events
 
-    def _takeover(
-        self, count: int, start: float, horizon: float
-    ) -> list[TransactionEvent]:
+    def _takeover(self, count: int, start: float, horizon: float) -> list[TransactionEvent]:
         events: list[TransactionEvent] = []
         waves = 5
         wave_offsets = (0.18, 0.38, 0.58, 0.78, 0.94)

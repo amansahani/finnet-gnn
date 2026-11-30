@@ -45,7 +45,9 @@ VARIANTS = {
 }
 
 
-def _config_for(seed: int, variant: str, checkpoint: Path, base: AppConfig, epochs: int) -> AppConfig:
+def _config_for(
+    seed: int, variant: str, checkpoint: Path, base: AppConfig, epochs: int
+) -> AppConfig:
     flags = VARIANTS[variant]
     return replace(
         base,
@@ -186,9 +188,7 @@ def main() -> None:
                     f"champion_{protocol}_seed{seed}_{variant}_n{len(events)}_{fingerprint[:8]}.pt"
                 )
                 config = _config_for(seed, variant, checkpoint, base, args.epochs)
-                _ensure_checkpoint(
-                    events, config, checkpoint, fingerprint, protocol, seed, variant
-                )
+                _ensure_checkpoint(events, config, checkpoint, fingerprint, protocol, seed, variant)
                 checkpoints[variant] = checkpoint
                 configs[variant] = config
 

@@ -66,8 +66,12 @@ class EngineResult:
             "merchant_id": event.merchant_id if event else None,
             "amount": event.amount if event else None,
             "score": round(self.score, 6),
-            "raw_score": round(self.raw_score, 6) if self.raw_score is not None else round(self.score, 6),
-            "calibrated_score": round(self.calibrated_score, 6) if self.calibrated_score is not None else None,
+            "raw_score": round(self.raw_score, 6)
+            if self.raw_score is not None
+            else round(self.score, 6),
+            "calibrated_score": round(self.calibrated_score, 6)
+            if self.calibrated_score is not None
+            else None,
             "shadow_action": self.shadow_action,
             "idempotent_replay": self.idempotent_replay,
             "score_source": self.score_source,
@@ -95,7 +99,9 @@ class GatewayEngine:
         self.metrics = Metrics()
         self.calibrator: Calibrator | None = None
         self.calibration_error = ""
-        calibration_path = Path(config.policy.calibration_path) if config.policy.calibration_path else None
+        calibration_path = (
+            Path(config.policy.calibration_path) if config.policy.calibration_path else None
+        )
         if calibration_path is not None:
             try:
                 self.calibrator = Calibrator.load(calibration_path)
@@ -146,7 +152,9 @@ class GatewayEngine:
         except Exception as exc:  # noqa: BLE001 - the gateway must remain available
             self.metrics.inc("finnet_errors_total", stage="engine")
             result = EngineResult(
-                action=Action.ALLOW if self.config.policy.fail_open_on_timeout else Action.TERMINATE,
+                action=Action.ALLOW
+                if self.config.policy.fail_open_on_timeout
+                else Action.TERMINATE,
                 score=0.0,
                 reason=f"engine failure: {type(exc).__name__}",
                 response_code="00" if self.config.policy.fail_open_on_timeout else "96",
@@ -184,7 +192,9 @@ class GatewayEngine:
         return {
             "uptime_s": time.time() - self.started_at,
             "model_loaded": self.scorer.model_loaded,
-            "model_source": "cascade" if getattr(self.scorer, "cascade_path", "") == "cascade" else ("gnn" if getattr(self.scorer, "model_loaded", False) else "heuristic"),
+            "model_source": "cascade"
+            if getattr(self.scorer, "cascade_path", "") == "cascade"
+            else ("gnn" if getattr(self.scorer, "model_loaded", False) else "heuristic"),
             "cascade_configured": bool(self.config.model.cascade_checkpoint),
             "cascade_path": getattr(self.scorer, "cascade_path", ""),
             "model_load_error": self.scorer.load_error,
@@ -315,9 +325,7 @@ class GatewayEngine:
             self.replay_guard.remember(replay_key, self._serialize_replay(result))
         return result
 
-    def _effective_network(
-        self, message: ISO8583Message, peer_ip: str
-    ) -> tuple[str, str | None]:
+    def _effective_network(self, message: ISO8583Message, peer_ip: str) -> tuple[str, str | None]:
         if self.config.server.trust_client_subnet:
             src_ip, subnet = client_network_claim(message)
             if src_ip:

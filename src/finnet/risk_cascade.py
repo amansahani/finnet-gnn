@@ -35,8 +35,7 @@ class RiskCascade:
         self._load_error = self.primary.load_error
         if config.cascade_checkpoint and self.secondary is None:
             self._load_error = (
-                f"{self._load_error}; cascade checkpoint unavailable: "
-                f"{config.cascade_checkpoint}"
+                f"{self._load_error}; cascade checkpoint unavailable: {config.cascade_checkpoint}"
             )
 
     @property

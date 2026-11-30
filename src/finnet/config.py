@@ -186,7 +186,9 @@ def _build_section(cls: type, raw: dict[str, Any]) -> Any:
     return cls(**raw)
 
 
-def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> AppConfig:
+def load_config(
+    path: str | Path | None = None, overrides: dict[str, Any] | None = None
+) -> AppConfig:
     """Load defaults, then a YAML file, then dotted-key overrides.
 
     Example override: ``{"server": {"port": 9000}, "model": {"epochs": 3}}``.

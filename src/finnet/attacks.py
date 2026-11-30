@@ -42,13 +42,14 @@ def available_attacks() -> dict[str, str]:
     }
 
 
-def apply_attack(events: list[TransactionEvent], attack: str, *, seed: int = 97) -> list[TransactionEvent]:
+def apply_attack(
+    events: list[TransactionEvent], attack: str, *, seed: int = 97
+) -> list[TransactionEvent]:
     try:
         transform = _ATTACKS[attack]
     except KeyError as exc:
         raise ValueError(f"unknown attack: {attack}") from exc
     return transform(list(events), random.Random(seed))
-
 
 
 def _sample_amounts(samples):
@@ -57,11 +58,15 @@ def _sample_amounts(samples):
     amount_index = feature_index("amount_log")
     return np.asarray(
         [
-            max(0.0, math.expm1(float(sample.snapshot.x[sample.snapshot.target_index, amount_index])))
+            max(
+                0.0,
+                math.expm1(float(sample.snapshot.x[sample.snapshot.target_index, amount_index])),
+            )
             for sample in samples
         ],
         dtype=float,
     )
+
 
 def evaluate_adversarial(
     events: list[TransactionEvent],
@@ -166,7 +171,9 @@ def _amount_noise(events: list[TransactionEvent], rng: random.Random) -> list[Tr
     return result
 
 
-def _merchant_rotation(events: list[TransactionEvent], rng: random.Random) -> list[TransactionEvent]:
+def _merchant_rotation(
+    events: list[TransactionEvent], rng: random.Random
+) -> list[TransactionEvent]:
     result = []
     for event in events:
         if event.label:

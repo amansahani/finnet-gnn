@@ -37,8 +37,10 @@ class HyperLogLog:
         self.registers[index] = max(self.registers[index], rank)
 
     def estimate(self) -> float:
-        raw = self._base.alpha * self.num_registers**2 / sum(
-            2.0 ** (-register) for register in self.registers
+        raw = (
+            self._base.alpha
+            * self.num_registers**2
+            / sum(2.0 ** (-register) for register in self.registers)
         )
         zeros = self.registers.count(0)
         if raw <= 2.5 * self.num_registers and zeros:
@@ -100,7 +102,9 @@ def _hash_with_seed(value: int | str | bytes, seed: int) -> int:
         value = str(value).encode("ascii")
     elif isinstance(value, str):
         value = value.encode("utf-8", "ignore")
-    return int.from_bytes(hashlib.blake2b(value, digest_size=8, key=seed.to_bytes(8, "big")).digest(), "big")
+    return int.from_bytes(
+        hashlib.blake2b(value, digest_size=8, key=seed.to_bytes(8, "big")).digest(), "big"
+    )
 
 
 class SpaceSaving:

@@ -92,9 +92,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--enable-os-firewall", action="store_true")
     serve.add_argument("--firewall-backend", choices=["audit", "pf", "iptables"], default=None)
-    serve.add_argument("--calibrator", default=None, help="Path to JSON calibrator written by `finnet calibrate`")
-    serve.add_argument("--shadow-mode", action="store_true", help="Compute actions but force ALLOW responses")
-    serve.add_argument("--cascade-model", default=None, help="Optional larger nearline cascade checkpoint")
+    serve.add_argument(
+        "--calibrator", default=None, help="Path to JSON calibrator written by `finnet calibrate`"
+    )
+    serve.add_argument(
+        "--shadow-mode", action="store_true", help="Compute actions but force ALLOW responses"
+    )
+    serve.add_argument(
+        "--cascade-model", default=None, help="Optional larger nearline cascade checkpoint"
+    )
     serve.add_argument("--tls-enabled", action="store_true")
     serve.add_argument("--tls-cert-file", default=None)
     serve.add_argument("--tls-key-file", default=None)
@@ -225,7 +231,9 @@ def _build_parser() -> argparse.ArgumentParser:
     info.add_argument("--model", default=None)
     info.set_defaults(func=_cmd_info)
 
-    validate = sub.add_parser("validate", help="Check a runtime profile for unsafe production settings")
+    validate = sub.add_parser(
+        "validate", help="Check a runtime profile for unsafe production settings"
+    )
     _common_config(validate)
     validate.set_defaults(func=_cmd_validate)
     return parser
@@ -245,7 +253,9 @@ def _rss_mb() -> float:
     try:
         import resource
 
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024 if sys.platform == "darwin" else 1024)
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
+            1024 * 1024 if sys.platform == "darwin" else 1024
+        )
     except Exception:  # noqa: BLE001 - best-effort memory introspection
         return 0.0
 
@@ -602,9 +612,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
 
 def _cmd_gen_data(args: argparse.Namespace) -> int:
-    events = generate_synthetic_events(
-        args.events, fraud_rate=args.fraud_rate, seed=args.seed
-    )
+    events = generate_synthetic_events(args.events, fraud_rate=args.fraud_rate, seed=args.seed)
     output = Path(args.out)
     output.parent.mkdir(parents=True, exist_ok=True)
     rows = [event_to_row(event) for event in events]

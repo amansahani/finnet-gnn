@@ -61,9 +61,7 @@ def test_collate_and_forward() -> None:
         batch["target_index"],
     )
     assert logits.shape == (3,)
-    loss = torch.nn.functional.binary_cross_entropy_with_logits(
-        logits, batch["labels"]
-    )
+    loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, batch["labels"])
     loss.backward()
     assert any(parameter.grad is not None for parameter in model.parameters())
 

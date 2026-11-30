@@ -68,9 +68,7 @@ class _FlowState:
         interval_s = max(0.0, at - self.last_seen) if self.count > 1 else 0.0
         if self.count > 2:
             delta_ms = abs(interval_s - self.last_interval_s) * 1000.0
-            self.jitter_ms = (
-                cfg.jitter_alpha * delta_ms + (1.0 - cfg.jitter_alpha) * self.jitter_ms
-            )
+            self.jitter_ms = cfg.jitter_alpha * delta_ms + (1.0 - cfg.jitter_alpha) * self.jitter_ms
         if rtt_ms is not None:
             self.rtt_ms = cfg.rtt_alpha * rtt_ms + (1.0 - cfg.rtt_alpha) * self.rtt_ms
         self.bytes_mean += (payload_len - self.bytes_mean) / self.count

@@ -24,9 +24,7 @@ class MACVerification:
 def load_mac_secret(*, mac_secret: str = "", mac_secret_file: str | Path = "") -> bytes:
     material = mac_secret
     path = Path(mac_secret_file) if mac_secret_file else None
-    if path is None or not path.exists():
-        pass
-    else:
+    if path is not None and path.exists():
         material = path.read_text(encoding="utf-8").strip()
     if not material:
         raise ValueError("mac_secret or mac_secret_file must be configured when MAC is required")
@@ -115,7 +113,9 @@ class ReplayGuard:
             self._expire_locked(at)
             if len(self._entries) >= self.max_entries:
                 # Keep a small FIFO window rather than sampling randomly.
-                oldest = sorted(self._entries.items(), key=lambda item: item[1][0])[: self.max_entries // 10 + 1]
+                oldest = sorted(self._entries.items(), key=lambda item: item[1][0])[
+                    : self.max_entries // 10 + 1
+                ]
                 for old_key, _ in oldest:
                     self._entries.pop(old_key, None)
             self._entries[key] = (at, value)

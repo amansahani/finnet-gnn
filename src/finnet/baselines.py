@@ -50,13 +50,7 @@ def _stack_amounts(samples) -> np.ndarray:
         [
             max(
                 0.0,
-                math.expm1(
-                    float(
-                        sample.snapshot.x[
-                            sample.snapshot.target_index, amount_index
-                        ]
-                    )
-                ),
+                math.expm1(float(sample.snapshot.x[sample.snapshot.target_index, amount_index])),
             )
             for sample in samples
         ],
@@ -134,7 +128,9 @@ def run_baseline_benchmark(
                 "method": calibration_method,
                 "ece_train_before": raw["calibration"]["ece"],  # type: ignore[index]
                 "ece_train_after": float(
-                    evaluate_scores(y_train, calibrated_train, amounts=train_amounts)["calibration"]["ece"]  # type: ignore[index]
+                    evaluate_scores(y_train, calibrated_train, amounts=train_amounts)[
+                        "calibration"
+                    ]["ece"]  # type: ignore[index]
                 ),
             }
             entry["calibrated"] = evaluate_scores(
@@ -184,10 +180,15 @@ def run_baseline_benchmark(
             from torch.utils.data import DataLoader
 
             from .training import GraphDataset, collate_graphs
+
             loader = DataLoader(
-                GraphDataset(train_samples), batch_size=256, shuffle=False, collate_fn=collate_graphs
+                GraphDataset(train_samples),
+                batch_size=256,
+                shuffle=False,
+                collate_fn=collate_graphs,
             )
             import torch
+
             train_scores: list[np.ndarray] = []
             train_labels: list[np.ndarray] = []
             model.eval()
@@ -209,7 +210,9 @@ def run_baseline_benchmark(
                     train_labels.append(batch["labels"].cpu().numpy().astype(np.int64))
             concatenated_scores = np.concatenate(train_scores)
             concatenated_labels = np.concatenate(train_labels)
-            calibrator = Calibrator.fit(concatenated_scores, concatenated_labels, calibration_method)
+            calibrator = Calibrator.fit(
+                concatenated_scores, concatenated_labels, calibration_method
+            )
             calibrated_gnn = calibrator.predict(gnn_probabilities)
             results["gnn"]["calibrated"] = evaluate_scores(
                 gnn_labels,

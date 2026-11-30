@@ -25,6 +25,4 @@ def test_temporal_split_contains_fraud_on_both_sides() -> None:
     assert len(train) > 0 and len(test) > 0
     assert any(event.label for event in train)
     assert any(event.label for event in test)
-    assert max(event.timestamp for event in train) <= min(
-        event.timestamp for event in test
-    )
+    assert max(event.timestamp for event in train) <= min(event.timestamp for event in test)

@@ -47,7 +47,7 @@ def flatten_snapshot_features(snapshot) -> np.ndarray:
 
     Structural counts let GBDT baselines use the same typed graph information
     without a GNN: 24 target features + 5 node-type counts + 7 relation counts
-    + 15 undirected node-type-pair counts = 51 dimensions.
+    + 15 undirected node-type-pair counts + 6 community features = 57 dimensions.
     """
 
     x = flatten_target_features(snapshot.x, snapshot.target_index)
@@ -124,11 +124,7 @@ def _ring_features(snapshot) -> np.ndarray:
     )
 
 
-_NODE_TYPE_PAIRS = tuple(
-    (first, second)
-    for first in range(5)
-    for second in range(first, 5)
-)
+_NODE_TYPE_PAIRS = tuple((first, second) for first in range(5) for second in range(first, 5))
 
 
 def available_baselines() -> dict[str, bool]:
@@ -238,7 +234,11 @@ def evaluate_scores(
 ) -> dict[str, object]:
     labels = np.asarray(labels, dtype=int)
     scores = np.asarray(scores, dtype=float)
-    amounts = np.asarray(amounts, dtype=float) if amounts is not None else np.ones(len(labels), dtype=float)
+    amounts = (
+        np.asarray(amounts, dtype=float)
+        if amounts is not None
+        else np.ones(len(labels), dtype=float)
+    )
     fraud_dollar_total = float(amounts[labels == 1].sum())
     predictions = (scores >= 0.5).astype(int)
     result: dict[str, object] = {
@@ -276,9 +276,7 @@ def evaluate_scores(
         )
     for fraction in review_fractions:
         key = f"top_{int(fraction * 100)}pct"
-        result["review_budget"][key] = recall_at_budget(
-            labels, scores, fraction, amounts=amounts
-        )
+        result["review_budget"][key] = recall_at_budget(labels, scores, fraction, amounts=amounts)
     return result
 
 
@@ -291,7 +289,11 @@ def recall_at_budget(
 ) -> dict[str, float]:
     labels = np.asarray(labels, dtype=int)
     scores = np.asarray(scores, dtype=float)
-    amounts = np.asarray(amounts, dtype=float) if amounts is not None else np.ones(len(labels), dtype=float)
+    amounts = (
+        np.asarray(amounts, dtype=float)
+        if amounts is not None
+        else np.ones(len(labels), dtype=float)
+    )
     count = len(labels)
     if count == 0:
         return {
@@ -342,9 +344,7 @@ def bootstrap_uncertainty(
         if len(np.unique(sample_labels)) < 2:
             continue
         sample_scores = scores[indices]
-        values["average_precision"].append(
-            average_precision_score(sample_labels, sample_scores)
-        )
+        values["average_precision"].append(average_precision_score(sample_labels, sample_scores))
         values["auc_roc"].append(roc_auc_score(sample_labels, sample_scores))
 
     def interval(samples: list[float]) -> dict[str, float]:

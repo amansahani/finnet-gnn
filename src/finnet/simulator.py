@@ -165,9 +165,7 @@ def _build_workloads(config: SimulatorConfig) -> list[_Workload]:
         count = _distribute(carding_events, config.carding_workers, index)
         if count <= 0:
             continue
-        cards = tuple(
-            f"4{(index * 100_000 + card):015d}" for card in range(1, 800)
-        )
+        cards = tuple(f"4{(index * 100_000 + card):015d}" for card in range(1, 800))
         workloads.append(
             _Workload(
                 profile="card_testing",
@@ -185,9 +183,7 @@ def _build_workloads(config: SimulatorConfig) -> list[_Workload]:
         count = _distribute(botnet_events, config.botnet_workers, index)
         if count <= 0:
             continue
-        cards = tuple(
-            f"4{(index * 100_000 + card):015d}" for card in range(1, 50)
-        )
+        cards = tuple(f"4{(index * 100_000 + card):015d}" for card in range(1, 50))
         workloads.append(
             _Workload(
                 profile="botnet",
@@ -241,13 +237,9 @@ async def _run_worker(
                 writer.write(frame)
                 await asyncio.wait_for(writer.drain(), timeout=config.timeout_s)
                 stats.sent += 1
-                header = await asyncio.wait_for(
-                    reader.readexactly(2), timeout=config.timeout_s
-                )
+                header = await asyncio.wait_for(reader.readexactly(2), timeout=config.timeout_s)
                 (length,) = struct.unpack(">H", header)
-                body = await asyncio.wait_for(
-                    reader.readexactly(length), timeout=config.timeout_s
-                )
+                body = await asyncio.wait_for(reader.readexactly(length), timeout=config.timeout_s)
                 response = codec.decode(body)
                 elapsed = (time.perf_counter() - started) * 1000.0
                 stats.latencies_ms.append(elapsed)

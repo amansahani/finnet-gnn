@@ -15,7 +15,9 @@ class Time2Vec(nn.Module):
 
     def __init__(self, time_dim: int) -> None:
         super().__init__()
-        self.frequency = nn.Parameter(torch.linspace(1.0, 1.0 + time_dim, time_dim) * 2.0 * torch.pi)
+        self.frequency = nn.Parameter(
+            torch.linspace(1.0, 1.0 + time_dim, time_dim) * 2.0 * torch.pi
+        )
         self.phase = nn.Parameter(torch.zeros(time_dim))
 
     def forward(self, time_phase: Tensor) -> Tensor:
@@ -25,7 +27,9 @@ class Time2Vec(nn.Module):
 class RelationalSAGEConv(nn.Module):
     """Mean-aggregating GraphSAGE layer with relation embeddings and edge weights."""
 
-    def __init__(self, dim: int, relation_count: int, dropout: float = 0.0, *, risk_gate: bool = False) -> None:
+    def __init__(
+        self, dim: int, relation_count: int, dropout: float = 0.0, *, risk_gate: bool = False
+    ) -> None:
         super().__init__()
         self.risk_gate_enabled = bool(risk_gate)
         self.risk_feature_index = feature_index("risk_ewma")
@@ -65,9 +69,13 @@ class RelationalSAGEConv(nn.Module):
             messages = messages * edge_weight.clamp(0.05, 1.0).unsqueeze(-1)
             if self.risk_gate_enabled:
                 if raw_features is None:
-                    source_risk = torch.zeros(h_input.shape[0], 1, device=h_input.device, dtype=h_input.dtype)
+                    source_risk = torch.zeros(
+                        h_input.shape[0], 1, device=h_input.device, dtype=h_input.dtype
+                    )
                 else:
-                    source_risk = raw_features[:, self.risk_feature_index].clamp(0.0, 1.0).unsqueeze(-1)
+                    source_risk = (
+                        raw_features[:, self.risk_feature_index].clamp(0.0, 1.0).unsqueeze(-1)
+                    )
                 gate = torch.sigmoid(self.risk_gate(source_risk))
                 messages = messages * gate[src]
             aggregated = torch.zeros_like(h_input)
@@ -149,7 +157,9 @@ class RiskGNN(nn.Module):
                 history = x.new_zeros((target_embedding.shape[0], 1, HISTORY_FEATURE_DIM))
                 history_mask = x.new_zeros((target_embedding.shape[0], 1))
             if history_mask is None:
-                history_mask = torch.ones(history.shape[:2], dtype=history.dtype, device=history.device)
+                history_mask = torch.ones(
+                    history.shape[:2], dtype=history.dtype, device=history.device
+                )
             history_output, _ = self.history_gru(history)
             lengths = history_mask.sum(dim=1).clamp_min(1).long()
             memory = history_output[

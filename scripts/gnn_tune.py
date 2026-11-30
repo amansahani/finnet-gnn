@@ -194,9 +194,7 @@ def train_state(
             metrics = evaluate_scores(labels, probabilities, amounts=val_amounts)
             cost = float(metrics["expected_cost_at_0.5"])
             # Primary objective: expected cost. Tie-breaker: higher AP.
-            if cost < best_cost - 1e-9 or (
-                abs(cost - best_cost) <= 1e-9 and ap > best_ap + 1e-9
-            ):
+            if cost < best_cost - 1e-9 or (abs(cost - best_cost) <= 1e-9 and ap > best_ap + 1e-9):
                 best_ap = ap
                 best_cost = cost
                 best_epoch = epoch
@@ -258,12 +256,8 @@ def main() -> None:
         f"fit={len(fit_events)} val={len(val_events)}",
         flush=True,
     )
-    fit_samples, val_samples = build_samples(
-        fit_events, val_events, base, args.seed, "tune"
-    )
-    full_train, test_samples = build_samples(
-        train_events, test_events, base, args.seed, "final"
-    )
+    fit_samples, val_samples = build_samples(fit_events, val_events, base, args.seed, "tune")
+    full_train, test_samples = build_samples(train_events, test_events, base, args.seed, "final")
 
     results: list[dict[str, Any]] = []
     started = time.perf_counter()
@@ -320,9 +314,7 @@ def main() -> None:
         device=device,
         seed=args.seed,
     )
-    probabilities, labels = evaluate_model(
-        final_model, test_samples, batch_size=256, device=device
-    )
+    probabilities, labels = evaluate_model(final_model, test_samples, batch_size=256, device=device)
     amounts = sample_amounts(test_samples)
     metrics = evaluate_scores(labels, probabilities, amounts=amounts)
     checkpoint = Path(args.checkpoint)

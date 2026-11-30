@@ -53,7 +53,9 @@ def event_from_iso(
     card_token = tokenize_pan(pan, pan_salt) if pan else "card_unknown"
     device_id = message.terminal_id or f"terminal_{_short_hash(pan + message.merchant_id)}"
     merchant_id = message.merchant_id or "merchant_unknown"
-    event_id = f"tx_{int(timestamp * 1000)}_{sequence}_{_short_hash(message.stan + pan + str(timestamp))}"
+    event_id = (
+        f"tx_{int(timestamp * 1000)}_{sequence}_{_short_hash(message.stan + pan + str(timestamp))}"
+    )
     return TransactionEvent(
         event_id=event_id,
         timestamp=timestamp,

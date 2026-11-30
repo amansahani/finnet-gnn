@@ -19,7 +19,9 @@ def enforce_runtime_guard(config: AppConfig) -> None:
 
     profile = config.server.profile.strip().lower()
     if profile not in _ALLOWED_PROFILES:
-        raise ValueError(f"server.profile must be one of lab, reference, production; got {config.server.profile!r}")
+        raise ValueError(
+            f"server.profile must be one of lab, reference, production; got {config.server.profile!r}"
+        )
     if profile == "lab":
         return
 
@@ -60,7 +62,7 @@ def enforce_runtime_guard(config: AppConfig) -> None:
         if config.metrics_path and Path(config.metrics_path).exists():
             # Existing logs may be overwritten by audit truncation; startup
             # refuses stale state from an untrusted checkout.
-            pass
+            errors.append("metrics_path must point to a fresh file that does not already exist")
     if errors:
         joined = "\n - ".join(errors)
         raise ValueError(f"unsafe {profile} profile:\n - {joined}")
