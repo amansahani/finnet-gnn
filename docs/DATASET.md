@@ -4,8 +4,10 @@ FinNet-GNN supports two data sources with a shared event contract:
 
 - **IEEE-CIS Fraud Detection** (Kaggle) — the primary public benchmark.
 - **Synthetic stream** — a reproducible development and demonstration harness.
+- **PaySim** — mobile-money account graph benchmark.
+- **ULB credit-card fraud** — tabular-only stress test with pseudo-entities.
 
-Both produce `data.common.TransactionEvent`, so the graph, telemetry, training
+Both original sources and the additional adapters produce `data.common.TransactionEvent`, so the graph, telemetry, training
 and policy code are identical. What differs is provenance and honesty about
 network fields.
 

@@ -135,6 +135,8 @@ class DataConfig:
     synthetic_seed: int = 7
     transactions_csv: str = "data/train_transaction.csv"
     identity_csv: str = "data/train_identity.csv"
+    paysim_csv: str = "data/paysim.csv"
+    ulb_csv: str = "data/creditcard.csv"
     max_events: int = 150_000
     train_fraction: float = 0.8
     max_train_samples: int = 20_000

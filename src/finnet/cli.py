@@ -59,12 +59,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     train = sub.add_parser("train", help="Train the dynamic GNN")
     _common_config(train)
-    train.add_argument("--source", choices=["synthetic", "ieee"], default=None)
+    train.add_argument("--source", choices=["synthetic", "ieee", "paysim", "ulb"], default=None)
     train.add_argument("--events", type=int, default=None, help="Synthetic event count")
     train.add_argument("--epochs", type=int, default=None)
     train.add_argument("--max-events", type=int, default=None)
     train.add_argument("--transactions", default=None, help="IEEE train_transaction.csv")
     train.add_argument("--identity", default=None, help="IEEE train_identity.csv")
+    train.add_argument("--paysim-csv", default=None)
+    train.add_argument("--ulb-csv", default=None)
     train.add_argument("--output", default=None, help="Checkpoint path")
     train.add_argument("--risk-gate", action="store_true", help="Enable risk-gated message passing")
     train.add_argument("--temporal-encoding", action="store_true")
@@ -145,11 +147,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "baseline-run", help="Run classical baselines and compare with the GNN"
     )
     _common_config(baseline)
-    baseline.add_argument("--source", choices=["synthetic", "ieee"], default=None)
+    baseline.add_argument("--source", choices=["synthetic", "ieee", "paysim", "ulb"], default=None)
     baseline.add_argument("--events", type=int, default=None, help="Synthetic event count")
     baseline.add_argument("--max-events", type=int, default=None)
     baseline.add_argument("--transactions", default=None)
     baseline.add_argument("--identity", default=None)
+    baseline.add_argument("--paysim-csv", default=None)
+    baseline.add_argument("--ulb-csv", default=None)
     baseline.add_argument("--output", default=None, help="Reserved for future output model path")
     baseline.add_argument(
         "--protocol",
@@ -174,11 +178,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "attack-eval", help="Evaluate robustness under constrained evasive attacks"
     )
     _common_config(attack)
-    attack.add_argument("--source", choices=["synthetic", "ieee"], default=None)
+    attack.add_argument("--source", choices=["synthetic", "ieee", "paysim", "ulb"], default=None)
     attack.add_argument("--events", type=int, default=None, help="Synthetic event count")
     attack.add_argument("--max-events", type=int, default=None)
     attack.add_argument("--transactions", default=None)
     attack.add_argument("--identity", default=None)
+    attack.add_argument("--paysim-csv", default=None)
+    attack.add_argument("--ulb-csv", default=None)
     attack.add_argument("--model", default=None)
     attack.add_argument(
         "--attack",
@@ -199,11 +205,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     calibrate = sub.add_parser("calibrate", help="Fit a JSON calibrator from a GNN checkpoint")
     _common_config(calibrate)
-    calibrate.add_argument("--source", choices=["synthetic", "ieee"], default=None)
+    calibrate.add_argument("--source", choices=["synthetic", "ieee", "paysim", "ulb"], default=None)
     calibrate.add_argument("--events", type=int, default=None, help="Synthetic event count")
     calibrate.add_argument("--max-events", type=int, default=None)
     calibrate.add_argument("--transactions", default=None)
     calibrate.add_argument("--identity", default=None)
+    calibrate.add_argument("--paysim-csv", default=None)
+    calibrate.add_argument("--ulb-csv", default=None)
     calibrate.add_argument("--model", default=None)
     calibrate.add_argument(
         "--method", choices=["isotonic", "platt", "temperature"], default="isotonic"
@@ -392,6 +400,10 @@ def _baseline_config_from_args(args: argparse.Namespace):
         sections.setdefault("data", {})["transactions_csv"] = args.transactions
     if getattr(args, "identity", None):
         sections.setdefault("data", {})["identity_csv"] = args.identity
+    if getattr(args, "paysim_csv", None):
+        sections.setdefault("data", {})["paysim_csv"] = args.paysim_csv
+    if getattr(args, "ulb_csv", None):
+        sections.setdefault("data", {})["ulb_csv"] = args.ulb_csv
     if getattr(args, "model", None):
         sections.setdefault("model", {})["checkpoint"] = args.model
     return _config_from_args(args, **sections)

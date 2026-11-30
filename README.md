@@ -117,6 +117,8 @@ finnet validate --config configs/production.example.yaml
 
 `production.example.yaml` intentionally fails until TLS material, the MAC secret, the upstream address, model checkpoint and non-placeholder PAN salt are replaced. Read [docs/PRODUCT.md](docs/PRODUCT.md), [docs/RUNBOOK.md](docs/RUNBOOK.md) and [SECURITY.md](SECURITY.md) before deployment.
 
+Synthetic research checkpoints are published as GitHub release assets, not committed to the source tree. See [docs/RELEASE.md](docs/RELEASE.md).
+
 This trains a demo checkpoint on synthetic traffic if none exists, starts the gateway on ephemeral ports, launches legitimate + carding + botnet clients, and prints the mitigation report.
 
 Observed demo behaviour (reproducible synthetic run):
@@ -192,6 +194,17 @@ IEEE-CIS has `card1..card6`, `addr1/2`, `DeviceInfo`, email domains and merchant
 - adds a **deterministic pseudo-RTT** because none exists in the dataset.
 
 The adapter is for model benchmarking only. It cannot be used to claim real network measurement on IEEE-CIS. This distinction is essential for a defensible report.
+
+### Additional external datasets
+
+PaySim and ULB credit-card fraud adapters are also included:
+
+```bash
+finnet train --source paysim --max-events 100000
+finnet train --source ulb --max-events 100000
+```
+
+See [docs/EXTERNAL_BENCHMARKS.md](docs/EXTERNAL_BENCHMARKS.md) for the protocol and results. PaySim uses tokenized account names; ULB uses quantized pseudo-entities because it has no real card/device/merchant IDs.
 
 ---
 
@@ -301,6 +314,20 @@ finnet serve --port 8583 --metrics-port 9101 \
 ```
 
 On the synthetic run, all classical baselines and the GNN saturate (AP ≈ 1.0). That is expected and should not be interpreted as proof of IEEE-CIS performance; it validates the harness and feature pipeline. Run `baseline-run --source ieee` and `attack-eval --source ieee` with Kaggle data for a meaningful public comparison.
+
+The preregistered multi-seed champion study is reproducible with:
+
+```bash
+make champion-study
+```
+
+A validation-only GNN tuning run is available with:
+
+```bash
+make tune-gnn
+```
+
+See [docs/CHAMPION_REPORT.md](docs/CHAMPION_REPORT.md) for the result: history-aware gradient boosting is the synthetic champion; GNN variants remain challengers until IEEE-CIS evidence exists. See [docs/GNN_TUNING.md](docs/GNN_TUNING.md) for the tuned GNN result, population and split ratios.
 
 `artifacts/baseline_report.json` reports Average Precision, ROC-AUC, Brier score, log loss, expected-cost-at-0.5, top-1%/5%/10% review-budget recall, calibrated ECE/MCE, and calibrated AP for each model. `attack_report.json` records AP degradation under the same constrained attack set.
 

@@ -23,7 +23,7 @@ BENCH_EVENTS ?= 8000
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-dev test lint train train-upgraded train-ieee serve serve-prod \
-        simulate demo demo-retrain baseline-run attack-eval calibrate benchmark download-data gen-data info validate docker-build docker-run test-container report clean distclean
+        simulate demo demo-retrain baseline-run attack-eval calibrate champion-study tune-gnn export-release benchmark download-data gen-data info validate docker-build docker-run test-container report clean distclean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "FinNet-GNN targets:\n\n"} \
@@ -39,7 +39,13 @@ test: ## Run the full test suite
 	$(PYTHON) -m pytest -q
 
 lint: ## Static checks (ruff must be installed)
-	$(PYTHON) -m ruff check src tests
+	$(PYTHON) -m ruff check src tests scripts
+
+champion-study: ## Run the preregistered model champion comparison
+	$(PYTHON) scripts/champion_study.py --events 12000 \
+		--seeds 42,7,13 \
+		--protocols temporal,card-holdout,device-holdout,merchant-holdout \
+		--epochs 12 --output artifacts/champion_report.json
 
 train: ## Train the default synthetic checkpoint
 	$(FINNET) train --config $(CONFIG) --source synthetic \
@@ -122,6 +128,14 @@ docker-run: ## Run the container in the safe lab profile
 
 validate: ## Validate the default config and production profile semantics
 	$(FINNET) validate --config $(CONFIG)
+
+tune-gnn: ## Validate-only GNN hyperparameter search
+	$(PYTHON) scripts/gnn_tune.py --events 12000 --protocol temporal \
+		--seed 42 --device cpu --epochs 30 \
+		--output artifacts/gnn_tuning_report.json --checkpoint artifacts/tuned_gnn.pt
+
+export-release: ## Package research checkpoints and model card in dist/
+	$(PYTHON) scripts/export_release.py --version $(or $(VERSION),v0.2.0)
 
 test-container: docker-build ## Build and validate the container image
 	docker run --rm finnet-gnn validate --config configs/default.yaml

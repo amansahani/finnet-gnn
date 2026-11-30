@@ -650,4 +650,26 @@ def load_events_for_training(config: AppConfig) -> tuple[list[TransactionEvent],
             ),
             "ieee_cis",
         )
+    if config.data.source == "paysim":
+        from .data.paysim import load_paysim
+
+        return (
+            load_paysim(
+                config.data.paysim_csv,
+                max_events=config.data.max_events,
+                pan_salt=config.data.pan_salt,
+            ),
+            "paysim",
+        )
+    if config.data.source == "ulb":
+        from .data.ulb import load_ulb
+
+        return (
+            load_ulb(
+                config.data.ulb_csv,
+                max_events=config.data.max_events,
+                pan_salt=config.data.pan_salt,
+            ),
+            "ulb",
+        )
     raise ValueError(f"Unknown data source: {config.data.source}")

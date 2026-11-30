@@ -75,3 +75,5 @@ data:
   rejection_propensity_floor: 0.05
   transactions_csv: data/train_transaction.csv
   identity_csv: data/train_identity.csv
+  paysim_csv: data/paysim.csv
+  ulb_csv: data/creditcard.csv
