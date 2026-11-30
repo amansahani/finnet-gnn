@@ -82,6 +82,9 @@ epochs        = 2
 
 The full search result is `artifacts/gnn_tuning_report.json`.
 
+The `--gateway` option accepts `baseline_gnn`, `risk_gate_time2vec` and
+`temporal_memory_gnn`; the last one enables the temporal-memory GNN.
+
 ## Final test result
 
 The selected model was retrained on the full training population and then

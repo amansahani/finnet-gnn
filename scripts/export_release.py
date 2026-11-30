@@ -18,6 +18,7 @@ DEFAULT_CHECKPOINTS = (
     ("artifacts/risk_gnn_v2.pt", "finnet_gnn_synthetic_risk_time2vec.pt"),
     ("artifacts/risk_gnn.pt", "finnet_gnn_synthetic_baseline.pt"),
 )
+SYNTHETIC_SOURCES = {"synthetic", "tuned_gnn"}
 
 
 def sha256(path: Path) -> str:
@@ -34,6 +35,29 @@ def copy_optional(source: str | Path, destination: Path) -> bool:
         return False
     shutil.copy2(src, destination)
     return True
+
+
+def inspect_checkpoint(path: Path) -> dict[str, object]:
+    import torch
+
+    try:
+        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        raise RuntimeError(f"unreadable checkpoint: {path}") from exc
+    source = str(checkpoint.get("source", ""))
+    if source not in SYNTHETIC_SOURCES:
+        raise ValueError(
+            f"checkpoint {path} has source={source!r}; release packaging accepts only "
+            f"synthetic-derived sources {sorted(SYNTHETIC_SOURCES)}"
+        )
+    parameters = sum(
+        value.numel()
+        for value in checkpoint.get("state_dict", {}).values()
+        if hasattr(value, "numel")
+    )
+    metrics = checkpoint.get("metrics", {})
+    accuracy = metrics.get("accuracy_at_0.5", metrics.get("average_precision", "not reported"))
+    return {"source": source, "parameters": parameters, "accuracy": accuracy}
 
 
 def build_model_card(
@@ -125,25 +149,13 @@ def main() -> None:
         report = Path(str(source_path.with_suffix("")) + ".report.json")
         report_asset = dist / f"{asset_name}.report.json"
         copy_optional(report, report_asset)
-        try:
-            import torch
-
-            checkpoint = torch.load(source_path, map_location="cpu", weights_only=False)
-            parameters = sum(
-                value.numel()
-                for value in checkpoint.get("state_dict", {}).values()
-                if hasattr(value, "numel")
-            )
-            metrics = checkpoint.get("metrics", {})
-            accuracy = metrics.get("accuracy_at_0.5", metrics.get("average_precision", "not reported"))
-        except Exception:  # noqa: BLE001 - an unreadable checkpoint cannot be packaged
-            parameters = 0
-            accuracy = "not reported"
+        inspected = inspect_checkpoint(source_path)
         item = {
             "asset": asset_name,
             "sha256": sha256(asset),
-            "parameters": parameters,
-            "accuracy": accuracy,
+            "source": inspected["source"],
+            "parameters": inspected["parameters"],
+            "accuracy": inspected["accuracy"],
         }
         packaged.append(item)
 

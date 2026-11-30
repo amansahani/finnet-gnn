@@ -106,9 +106,11 @@ protocol on IEEE-CIS before changing the decision.
 
 ## Root-cause rule extracted
 
-Any study cache must validate **configuration metadata**, not just file
-existence. A stale checkpoint is a silent experiment-design failure. The
-`champion_study.py` guard now compares checkpoint training config before reuse.
+The cache validator now compares full model configuration **and** a dataset
+fingerprint; checkpoint filenames also include event count and fingerprint
+prefix. A stale checkpoint is a silent experiment-design failure.
+`champion_study.py` now trains tabular baselines once per protocol/seed and
+reuses those scores across the three GNN variants.
 
 ## Limitations
 

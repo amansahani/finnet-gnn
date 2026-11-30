@@ -104,7 +104,7 @@ def run_baseline_benchmark(
     train_amounts = _stack_amounts(train_samples.samples)
     x_test, y_test = _stack_features(test_samples.samples)
     test_amounts = _stack_amounts(test_samples.samples)
-    requested = tuple(baselines or available_baselines().keys())
+    requested = tuple(baselines if baselines is not None else available_baselines().keys())
     availability = available_baselines()
     results: dict[str, object] = {}
 

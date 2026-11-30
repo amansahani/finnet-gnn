@@ -10,6 +10,10 @@ weights.
 
 ## Local packaging
 
+The exporter validates checkpoint provenance before packaging; only
+synthetic-derived sources (`synthetic`, `tuned_gnn`) are accepted. This prevents
+external or real-data weights from being released with a synthetic model card.
+
 ```bash
 make export-release VERSION=v0.2.0
 ```

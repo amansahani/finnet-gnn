@@ -52,6 +52,11 @@ GRID = {
     "hidden_dim": (32, 64, 96),
     "dropout": (0.0, 0.1, 0.2),
 }
+GATEWAY_FLAGS = {
+    "baseline_gnn": (False, False, False),
+    "risk_gate_time2vec": (True, True, False),
+    "temporal_memory_gnn": (True, True, True),
+}
 
 
 def build_samples(
@@ -102,9 +107,9 @@ def model_config(config: AppConfig, params: dict[str, Any]) -> AppConfig:
             dropout=float(params["dropout"]),
             learning_rate=float(params["lr"]),
             epochs=int(params.get("epochs", 30)),
-            risk_gate=bool(params.get("risk_gate", False)),
-            temporal_encoding=bool(params.get("temporal_encoding", False)),
-            temporal_memory=bool(params.get("temporal_memory", False)),
+            risk_gate=bool(params.get("risk_gate", config.model.risk_gate)),
+            temporal_encoding=bool(params.get("temporal_encoding", config.model.temporal_encoding)),
+            temporal_memory=bool(params.get("temporal_memory", config.model.temporal_memory)),
         ),
     )
 
@@ -217,7 +222,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("cpu", "mps"), default="cpu")
     parser.add_argument("--epochs", type=int, default=30)
-    parser.add_argument("--gateway", default="baseline_gnn")
+    parser.add_argument("--gateway", choices=list(GATEWAY_FLAGS), default="baseline_gnn")
     parser.add_argument("--skip-search", action="store_true")
     parser.add_argument("--selected-lr", type=float, default=0.001)
     parser.add_argument("--selected-hidden-dim", type=int, default=32)
@@ -234,14 +239,15 @@ def main() -> None:
         device = torch.device("cpu")
 
     base = load_config("configs/default.yaml")
+    risk_gate, temporal_encoding, temporal_memory = GATEWAY_FLAGS[args.gateway]
     base = replace(
         base,
         data=replace(base.data, synthetic_events=args.events),
         model=replace(
             base.model,
-            risk_gate=args.gateway == "risk_gate_time2vec",
-            temporal_encoding=args.gateway == "risk_gate_time2vec",
-            temporal_memory=False,
+            risk_gate=risk_gate,
+            temporal_encoding=temporal_encoding,
+            temporal_memory=temporal_memory,
         ),
     )
     events = generate_synthetic_events(args.events)

@@ -13,6 +13,7 @@ Generated outputs are intentionally gitignored under artifacts/.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import statistics
 import time
@@ -61,7 +62,21 @@ def _config_for(seed: int, variant: str, checkpoint: Path, base: AppConfig, epoc
     )
 
 
-def _checkpoint_matches(config: AppConfig, checkpoint: Path) -> bool:
+def dataset_fingerprint(events) -> str:
+    digest = hashlib.sha256()
+    for event in events:
+        digest.update(
+            f"{event.event_id}|{event.timestamp}|{event.amount}|{event.label}|"
+            f"{event.card_token}|{event.device_id}|{event.merchant_id}\n".encode()
+        )
+    return digest.hexdigest()
+
+
+def _checkpoint_matches(
+    config: AppConfig,
+    checkpoint: Path,
+    expected_fingerprint: str | None = None,
+) -> bool:
     if not checkpoint.exists():
         return False
     try:
@@ -77,7 +92,44 @@ def _checkpoint_matches(config: AppConfig, checkpoint: Path) -> bool:
         "temporal_memory": config.model.temporal_memory,
         "time_dim": config.model.time_dim,
     }
-    return all(saved.get(key) == value for key, value in expected.items())
+    matches = all(saved.get(key) == value for key, value in expected.items())
+    if expected_fingerprint is not None:
+        matches = matches and saved.get("dataset_fingerprint") == expected_fingerprint
+    return matches
+
+
+def _ensure_checkpoint(
+    events,
+    config: AppConfig,
+    checkpoint: Path,
+    fingerprint: str,
+    protocol: str,
+    seed: int,
+    variant: str,
+) -> bool:
+    if _checkpoint_matches(config, checkpoint, fingerprint):
+        return False
+    print(f"train {protocol} seed={seed} {variant}", flush=True)
+    train_from_events(
+        events,
+        config,
+        output_path=checkpoint,
+        source_name="synthetic",
+        epochs=config.model.epochs,
+        progress=None,
+    )
+    payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    payload.update(
+        {
+            "dataset_fingerprint": fingerprint,
+            "dataset_events": len(events),
+            "protocol": protocol,
+            "experiment_seed": seed,
+            "variant": variant,
+        }
+    )
+    torch.save(payload, checkpoint)
+    return True
 
 
 def _mean_range(values: list[float]) -> dict[str, float]:
@@ -110,11 +162,13 @@ def main() -> None:
         log_path=str(out.parent / "champion_decisions.jsonl"),
     )
     events = generate_synthetic_events(args.events)
+    fingerprint = dataset_fingerprint(events)
     print(f"loaded {len(events):,} synthetic events", flush=True)
 
     report: dict[str, Any] = {
         "dataset": "synthetic",
         "events": len(events),
+        "dataset_fingerprint": fingerprint,
         "protocols": list(protocols),
         "seeds": list(seeds),
         "variants": list(VARIANTS),
@@ -125,34 +179,48 @@ def main() -> None:
     for protocol in protocols:
         report["runs"][protocol] = {}
         for seed in seeds:
-            report["runs"][protocol][str(seed)] = {}
+            checkpoints: dict[str, Path] = {}
+            configs: dict[str, AppConfig] = {}
             for variant in VARIANTS:
-                checkpoint = out.parent / f"champion_{protocol}_seed{seed}_{variant}.pt"
+                checkpoint = out.parent / (
+                    f"champion_{protocol}_seed{seed}_{variant}_n{len(events)}_{fingerprint[:8]}.pt"
+                )
                 config = _config_for(seed, variant, checkpoint, base, args.epochs)
-                if not _checkpoint_matches(config, checkpoint):
-                    print(f"train {protocol} seed={seed} {variant}", flush=True)
-                    train_from_events(
-                        events,
-                        config,
-                        output_path=checkpoint,
-                        source_name="synthetic",
-                        epochs=config.model.epochs,
-                        progress=None,
-                    )
+                _ensure_checkpoint(
+                    events, config, checkpoint, fingerprint, protocol, seed, variant
+                )
+                checkpoints[variant] = checkpoint
+                configs[variant] = config
+
+            first_variant = next(iter(VARIANTS))
+            print(f"evaluate {protocol} seed={seed} baselines", flush=True)
+            baseline_result = run_baseline_benchmark(
+                events,
+                configs[first_variant],
+                source_name="synthetic",
+                baselines=BASELINES,
+                calibration_method="none",
+                model_path=checkpoints[first_variant],
+                protocol=protocol,  # type: ignore[arg-type]
+                seed=seed,
+                include_uncertainty=False,
+            )
+            runs: dict[str, dict[str, Any]] = {first_variant: baseline_result}
+            for variant in list(VARIANTS)[1:]:
                 print(f"evaluate {protocol} seed={seed} {variant}", flush=True)
-                result = run_baseline_benchmark(
+                runs[variant] = run_baseline_benchmark(
                     events,
-                    config,
+                    configs[variant],
                     source_name="synthetic",
-                    baselines=BASELINES,
+                    baselines=(),
                     calibration_method="none",
-                    model_path=checkpoint,
+                    model_path=checkpoints[variant],
                     protocol=protocol,  # type: ignore[arg-type]
                     seed=seed,
                     include_uncertainty=False,
                 )
-                report["runs"][protocol][str(seed)][variant] = result
-                out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+            report["runs"][protocol][str(seed)] = runs
+            out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
 
     summary: dict[str, Any] = {}
     for protocol in protocols:
@@ -165,8 +233,7 @@ def main() -> None:
             eces: list[float] = []
             for seed in seeds:
                 run = report["runs"][protocol][str(seed)]
-                # GNN variant runs contain the same baselines; take one consistent row.
-                run = report["runs"][protocol][str(seed)]
+                # One baseline result is shared across variants for this protocol/seed.
                 payload = next(iter(run.values()))
                 models = payload.get("baselines", {})
                 if family in BASELINES:
