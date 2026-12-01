@@ -201,7 +201,6 @@ def main() -> None:
         )
 
     optional = (
-        ("artifacts/calibrator.json", "finnet_calibrator_synthetic_isotonic.json"),
         ("artifacts/champion_report.json", "finnet_champion_report.json"),
         ("artifacts/gnn_tuning_report.json", "finnet_gnn_tuning_report.json"),
         ("artifacts/paysim_baseline.json", "finnet_paysim_baseline.json"),
