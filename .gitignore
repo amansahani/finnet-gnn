@@ -8,11 +8,15 @@ venv/
 *.egg-info/
 build/
 dist/
+dist-*/
 
 # Datasets and model artefacts
 data/*.csv
+data/**/*.csv
 data/*.zip
+data/**/*.zip
 data/*.parquet
+data/**/*.parquet
 artifacts/*.pt
 artifacts/*.pth
 artifacts/*.npz

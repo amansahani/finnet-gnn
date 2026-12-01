@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .attacks import evaluate_adversarial
-from .baselines import run_baseline_benchmark
+from .baselines import _stack_amounts, run_baseline_benchmark
 from .calibration import Calibrator
 from .config import AppConfig, load_config
 from .data.synthetic import event_to_row, generate_synthetic_events
@@ -272,6 +272,10 @@ def _cmd_train(args: argparse.Namespace) -> int:
         sections.setdefault("data", {})["transactions_csv"] = args.transactions
     if args.identity:
         sections.setdefault("data", {})["identity_csv"] = args.identity
+    if args.paysim_csv:
+        sections.setdefault("data", {})["paysim_csv"] = args.paysim_csv
+    if args.ulb_csv:
+        sections.setdefault("data", {})["ulb_csv"] = args.ulb_csv
     if args.output:
         sections.setdefault("model", {})["checkpoint"] = args.output
     if args.risk_gate:
@@ -491,13 +495,14 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     calibrator = Calibrator.fit(train_probabilities, train_labels, args.method)
     calibrator.save(args.output)
     calibrated_test = calibrator.predict(test_probabilities)
+    test_amounts = _stack_amounts(test_samples.samples)
     report = {
         "source": source,
         "model": str(checkpoint),
         "method": args.method,
         "output": str(args.output),
-        "before": evaluate_scores(test_labels, test_probabilities),
-        "after": evaluate_scores(test_labels, calibrated_test),
+        "before": evaluate_scores(test_labels, test_probabilities, amounts=test_amounts),
+        "after": evaluate_scores(test_labels, calibrated_test, amounts=test_amounts),
     }
     print(json.dumps(report, indent=2))
     if args.json_out:

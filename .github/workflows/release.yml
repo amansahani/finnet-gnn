@@ -1,4 +1,4 @@
-name: Release
+name: Validate release tag
 
 on:
   push:
@@ -6,10 +6,10 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,11 +28,3 @@ jobs:
           python -m ruff check src tests scripts
           python -m finnet validate --config configs/default.yaml
           pytest -q
-      - name: Train release checkpoint
-        run: python -m finnet train --source synthetic --events 12000 --epochs 12 --output artifacts/risk_gnn.pt
-      - name: Export assets
-        run: python scripts/export_release.py --version "${GITHUB_REF_NAME}" --checkpoint artifacts/risk_gnn.pt finnet_gnn_synthetic.pt
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes --verify-tag

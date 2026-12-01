@@ -23,7 +23,7 @@ BENCH_EVENTS ?= 8000
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-dev test lint train train-upgraded train-ieee serve serve-prod \
-        simulate demo demo-retrain baseline-run attack-eval calibrate champion-study tune-gnn export-release benchmark download-data gen-data info validate docker-build docker-run test-container report clean distclean
+        simulate demo demo-retrain baseline-run attack-eval calibrate champion-study ensemble-bootstrap tune-gnn export-release benchmark download-data gen-data info validate docker-build docker-run test-container report clean distclean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "FinNet-GNN targets:\n\n"} \
@@ -46,6 +46,12 @@ champion-study: ## Run the preregistered model champion comparison
 		--seeds 42,7,13 \
 		--protocols temporal,card-holdout,device-holdout,merchant-holdout \
 		--epochs 12 --output artifacts/champion_report.json
+
+ensemble-bootstrap: ## Bootstrap fixed ensembles on full original ULB
+	$(PYTHON) scripts/ensemble_bootstrap.py \
+		--ulb-csv data/original_ulb/creditcard.csv \
+		--checkpoint artifacts/ulb_full_gnn.pt \
+		--iterations 1000 --output artifacts/ulb_ensemble_bootstrap.json
 
 train: ## Train the default synthetic checkpoint
 	$(FINNET) train --config $(CONFIG) --source synthetic \

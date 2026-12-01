@@ -1,324 +1,169 @@
-# Datasets and Evaluation Protocol
+# Datasets
 
-FinNet-GNN supports two data sources with a shared event contract:
+No dataset CSV is committed. Local data belongs under `data/`; generated checkpoints, scores, and reports belong under `artifacts/`. Git ignores both locations.
 
-- **IEEE-CIS Fraud Detection** (Kaggle) — the primary public benchmark.
-- **Synthetic stream** — a reproducible development and demonstration harness.
-- **PaySim** — mobile-money account graph benchmark.
-- **ULB credit-card fraud** — tabular-only stress test with pseudo-entities.
+## Source summary
 
-Both original sources and the additional adapters produce `data.common.TransactionEvent`, so the graph, telemetry, training
-and policy code are identical. What differs is provenance and honesty about
-network fields.
+| Source | Type | Real network telemetry | Used for current headline result |
+|---|---|---|---|
+| Synthetic generator | Generated in code | No | Pipeline validation only |
+| IEEE-CIS | Anonymised tabular payments | No | Not evaluated; Kaggle data unavailable |
+| PaySim | Simulated mobile money | No | Recorded small external check |
+| ULB credit-card fraud | Real anonymised tabular transactions | No | Yes; full original file |
 
-> **Read this first:** IEEE-CIS is anonymised, tabular transaction data. It has
-> no IP addresses, packets, TCP round-trip times, device fingerprints or merchant
-> terminal IDs. The IEEE adapter **derives** pseudonymous entities from available
-> columns and **augments** a deterministic pseudo-RTT. Those values must be
-> described as derived, never as captured network telemetry. The live gateway’s
-> telemetry is measured from real sockets; the offline adapter exists to
-> benchmark the graph model at scale.
+## 1. Synthetic stream
 
----
+`src/finnet/data/synthetic.py` generates deterministic transactions without external downloads. Defaults: 12,000 requested events, 8% fraud, seed 7, 80/20 temporal split. Observed population is 11,995 unique events. This source validates the pipeline; its near-perfect scores are not fraud-performance evidence.
 
-## 1. Event contract
+```bash
+python -m finnet gen-data --events 12000 --fraud-rate 0.08 --seed 7 \
+  --out data/synthetic_transactions.csv
 
-```python
-@dataclass(frozen=True)
-class TransactionEvent:
-    event_id: str
-    timestamp: float
-    src_ip: str
-    subnet: str
-    device_id: str
-    card_token: str
-    merchant_id: str
-    amount: float
-    currency: str = "356"
-    terminal_id: str = ""
-    stan: str = ""
-    label: int = 0
-    attack_type: str = "normal"
-    rtt_ms: float | None = None
-    payload_size: int = 0
-    raw_payload: bytes = b""
+python -m finnet train --source synthetic --events 12000 --epochs 12 \
+  --output artifacts/risk_gnn.pt
 ```
 
-Invariants used by downstream code:
-
-- `timestamp` is a float in seconds, monotonically sortable.
-- `subnet` is a canonical CIDR string (`ip_network(..., strict=False)`).
-- `card_token` is a keyed pseudonym, never a raw PAN.
-- `device_id` is at most 8 characters when it must fit ISO field 41.
-- `label` is 1 for fraud, 0 for normal.
-- `attack_type` is a human-readable category used only for analysis.
-- `raw_payload` feeds payload-entropy telemetry; it is excluded from equality.
-
----
+`finnet simulate` and `finnet benchmark` generate their own synthetic workloads.
 
 ## 2. IEEE-CIS Fraud Detection
 
-### 2.1 What the dataset contains
+Source: [IEEE-CIS Fraud Detection on Kaggle](https://www.kaggle.com/c/ieee-fraud-detection/data).
 
-The competition ships two CSVs:
-
-| File | Rows (approx.) | Contents |
-|---|---:|---|
-| `train_transaction.csv` | 590,540 | TransactionID, isFraud, TransactionDT, TransactionAmt, card1–card6, addr1/addr2, ProductCD, email domains, C1–C14, D1–D15, M1–M9, V1–V339 |
-| `train_identity.csv` | 144,233 | TransactionID, DeviceType, DeviceInfo, id_01–id_38 (device/browser/OS signals for a subset) |
-
-The identity file covers only ~24% of transactions, so joins are left-outer and
-many rows lack device signals.
-
-### 2.2 Download
-
-1. Create a Kaggle account.
-2. Open <https://www.kaggle.com/c/ieee-fraud-detection/rules> and accept the
-   competition rules.
-3. Create an API token at <https://www.kaggle.com/settings> →
-   **Create New Token**, which downloads `kaggle.json`.
-4. Install and configure the CLI:
+Accept competition rules first. Then install and configure the Kaggle CLI:
 
 ```bash
-mkdir -p ~/.kaggle
-mv ~/Downloads/kaggle.json ~/.kaggle/kaggle.json
-chmod 600 ~/.kaggle/kaggle.json
-pip install kaggle
+python -m pip install -e ".[kaggle]"
+# Configure ~/.kaggle/kaggle.json according to Kaggle instructions.
+python -m finnet download-data --dest data
 ```
 
-5. Download through the project:
-
-```bash
-cd iiit-mtech/IOT/finnet-gnn
-pip install -e ".[kaggle]"
-finnet download-data --dest data
-```
-
-Expected result:
+Expected local files:
 
 ```text
-data/
-├── ieee-fraud-detection.zip
-├── train_transaction.csv
-├── train_identity.csv
-├── test_transaction.csv
-└── test_identity.csv
+data/train_transaction.csv
+data/train_identity.csv
 ```
 
-The loader only needs the two `train_*` files.
-
-### 2.3 Schema mapping
-
-The adapter reads only the columns it needs, so memory stays bounded.
-
-| Graph entity | IEEE-CIS source | Derivation |
-|---|---|---|
-| **Card token** | `card1`, `card2`, `card3`, `card4`, `card6` | concatenated, then keyed HMAC-SHA256 (`tokenize_pan`) → `card_<20 hex>` |
-| **Device fingerprint** | `DeviceInfo`, `DeviceType`, `id_30`, `id_31`, `id_33` | concatenated + SHA-256, first 7 hex chars → `T<7 hex>` |
-| **Device fallback** | card material + `addr1` | used when the identity columns are all empty |
-| **Subnet** | `addr1`, `addr2` | `10.<addr1 mod 250>.<addr2 mod 250>.0/24`; missing values are filled deterministically from card/device hashes |
-| **Source IP** | derived from subnet + device hash | `<subnet prefix>.<10 + hash mod 200>` |
-| **Merchant group** | `ProductCD`, `P_emaildomain`, `M4`, `M5` | concatenated + SHA-256, first 12 hex chars → `M<12 hex>` |
-| **Amount** | `TransactionAmt` | used directly |
-| **Timestamp** | `TransactionDT` | seconds offset from an arbitrary epoch; used for ordering and time-of-day features |
-| **Label** | `isFraud` | 1 = fraud |
-| **RTT proxy** | none | deterministic `4.0 + (device_hash mod 4100)/100` ms — **augmentation** |
-| **Payload** | none | short synthetic byte string built from the row; used only for entropy |
-
-All derived identifiers are stable for a given row and salt, so the graph can
-connect transactions that share a card, device, address, or merchant group.
-
-### 2.4 What is *not* available
-
-- No source IP, port, ASN, geo-IP, or packet capture.
-- No TCP RTT, jitter, retransmission or throughput.
-- No real device fingerprint; `DeviceInfo` is a coarse browser/OS string for a
-  subset of rows.
-- No merchant terminal ID; `M*` columns are anonymised match flags.
-- No STAN/RRN/ISO-8583 message structure.
-- Timestamps are relative offsets, not wall-clock dates.
-
-Consequences for the report:
-
-- Do **not** claim network-flow detection performance on IEEE-CIS.
-- Do **not** compare IEEE-CIS RTT/jitter numbers to a real gateway.
-- Report the adapter as “graph learning over derived entities,” and keep the
-  network-telemetry claims tied to the live/synthetic socket experiments.
-
-### 2.5 Training command
+Train:
 
 ```bash
-finnet train --source ieee \
+python -m finnet train --source ieee \
   --transactions data/train_transaction.csv \
   --identity data/train_identity.csv \
-  --max-events 150000 \
-  --epochs 12 \
+  --max-events 150000 --epochs 12 \
   --output artifacts/risk_gnn_ieee.pt
 ```
 
-Useful limits in `configs/default.yaml`:
+IEEE-CIS is anonymised tabular data. It has no IP packets, TCP RTT, subnets, device terminal IDs, or live network telemetry. `src/finnet/data/ieee_cis.py` tokenises card identity, derives stable pseudonymous entities, computes benchmark telemetry from event timing/payload, and adds deterministic pseudo-RTT. These are not captured network measurements. No IEEE-CIS score is claimed in this repository.
 
-```yaml
-data:
-  source: ieee
-  transactions_csv: data/train_transaction.csv
-  identity_csv: data/train_identity.csv
-  max_events: 150000        # cap for CPU runtime
-  train_fraction: 0.8
-  max_train_samples: 20000
-  max_test_samples: 5000
-  negative_ratio: 3.0
-```
+## 3. PaySim
 
-`--max-events` truncates after sorting by `TransactionDT`, so you always take the
-earliest fraction of the stream. Increase it if you have time and memory; the
-full dataset is ~590k rows and hundreds of sparse columns (the loader reads only
-the needed subset).
+Source: [PaySim1 on Kaggle](https://www.kaggle.com/datasets/ealaxi/paysim1). Original paper: Lopez-Rojas, Axelsson, and Baca, 2018; DOI `10.1504/ijspm.2018.093756`.
 
-### 2.6 Evaluation protocol
-
-1. Sort by `TransactionDT`.
-2. Split at 80%; the splitter moves the boundary to the nearest fraud if one side
-   would have none, without reversing time.
-3. Replay training events through the online graph and telemetry.
-4. Retain fraud snapshots up to the cap and normals at `negative_ratio`× fraud.
-5. Train the same GNN used online.
-6. Evaluate on the held-out tail:
-   - ROC-AUC and PR-AUC;
-   - precision/recall/F1 at 0.5;
-   - precision/recall/F1 at each policy operating point;
-   - confusion matrix;
-   - per-attack-type mean score and recall (IEEE rows use `attack_type="fraud"`);
-   - best threshold at ≤1% false-positive rate.
-
-Report the tail split explicitly. A random split leaks future information through
-the graph and inflates scores.
-
-### 2.7 Reproduction checklist
-
-- [ ] Competition rules accepted; `~/.kaggle/kaggle.json` permissions `600`.
-- [ ] `data/train_transaction.csv` and `data/train_identity.csv` present.
-- [ ] Salt changed from the default (`data.pan_salt`); the default is a
-      development placeholder.
-- [ ] `max_events` and sample caps recorded in the report.
-- [ ] CPU/GPU, Torch version, and thread count recorded.
-- [ ] The report states that network fields are derived.
-- [ ] Checkpoint + `*.report.json` + `*.test_scores.npz` archived.
-
----
-
-## 3. Synthetic stream
-
-### 3.1 Purpose
-
-The synthetic generator exists so the whole system is runnable and testable
-without Kaggle credentials or 1+ GB of data. It is **not** a substitute for
-public benchmark evaluation. Synthetic scores are expected to be near-perfect
-and must not be presented as evidence of real-world performance.
-
-### 3.2 Traffic composition
-
-`data/synthetic.py` builds identities and three attack archetypes.
-
-| Profile | Share of events | Behaviour |
-|---|---:|---|
-| Normal | 92% (default) | 900 customers, stable subnets/devices/cards, occasional new device (2.5%), short bursts of 2–7 purchases |
-| Card testing | ~3.4% | 6 rotating cards per bot, very short intervals, tiny amounts, consistent device/subnet |
-| Botnet | ~2.9% | 30 bots across attack and some legitimate subnets, shared small card pool, moderate amounts |
-| Account takeover | ~1.7% | stolen card used from attack subnet/new device at high-value merchants |
-
-Normal traffic deliberately includes bursts so the model cannot learn the
-shortcut “fast ⇒ fraud.” Fraud remains separable through card/device fan-out,
-entropy, amount and new-entity patterns.
-
-Fraud is distributed in waves across the time horizon, which guarantees both
-sides of a temporal split contain fraud.
-
-### 3.3 Determinism
-
-- `SyntheticProfile(seed=...)` seeds identity construction.
-- Event generation uses the same `random.Random`.
-- Events are sorted by `(timestamp, event_id)`.
-- The simulator uses a separate seed for workload construction and jitter.
-
-Given the same seed and count, the event stream is reproducible.
-
-### 3.4 Commands
+Download option:
 
 ```bash
-# inspect the stream as CSV
-finnet gen-data --events 12000 --out data/synthetic_transactions.csv
-
-# train
-finnet train --source synthetic --events 12000 --epochs 12
-
-# drive the live gateway
-finnet simulate --port 8583 --events 900 --fraud-share 0.6
-
-# one-command train + serve + attack
-finnet demo
+python -m pip install kaggle
+kaggle datasets download -d ealaxi/paysim1 -p data --unzip
 ```
 
-### 3.5 Why the simulator uses ISO field 61
+The adapter expects `data/paysim.csv`, or any locally downloaded file passed with `--paysim-csv`. Required columns are `step`, `type`, `amount`, `nameOrig`, `nameDest`, and `isFraud`.
 
-macOS does not allow binding arbitrary `127.x.x.x` loopback aliases. To exercise
-real per-subnet policy paths, the simulator connects from `127.0.0.1` and sends
-its intended source network in ISO private field 61:
-
+```bash
+python -m finnet train --source paysim \
+  --paysim-csv data/paysim.csv \
+  --max-events 100000 --epochs 12 \
+  --output artifacts/paysim_gnn.pt
 ```
-subnet=127.100.1.0/24;src_ip=127.100.1.10
+
+PaySim has no network fields. Subnets, terminals, and account/card pseudonyms are deterministic hashes for graph benchmarking only. They are not recovered identities or captured IP/device telemetry. The recorded small benchmark used a class-balanced time-ordered sample of 30,181 events with 181 frauds and a 6,037-event test split. Trees won that sample; GNN AP was 0.373 against LightGBM AP 0.941.
+
+## 4. ULB credit-card fraud
+
+Original source: [mlg-ulb/creditcardfraud](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud).
+
+A public copy is available at [David-Egea/Creditcard-fraud-detection](https://huggingface.co/datasets/David-Egea/Creditcard-fraud-detection/resolve/main/creditcard.csv). Its metadata states that it was downloaded from the Kaggle original.
+
+Full download and verification:
+
+```bash
+mkdir -p data/original_ulb
+curl -fL --retry 3 \
+  -o data/original_ulb/creditcard.csv \
+  https://huggingface.co/datasets/David-Egea/Creditcard-fraud-detection/resolve/main/creditcard.csv
+sha256sum data/original_ulb/creditcard.csv
 ```
 
-The server uses that claim only when started with `--trust-client-subnet`
-(`server.trust_client_subnet: true`). This is test-harness behaviour and must be
-disabled in production, where the real TCP peer address is used.
+Expected verified values:
 
----
+```text
+data rows: 284,807
+SHA-256:   76274b691b16a6c49d3f159c883398e03ccd6d1ee12d9d8ee38f4b4b98551a89
+```
 
-## 4. Comparing sources honestly
+Alternative Kaggle download:
 
-| Dimension | Live gateway | Synthetic | IEEE-CIS adapter |
-|---|---|---|---|
-| Source IP / subnet | Real TCP peer | Simulated claim | Derived from `addr1/2` |
-| Device identity | ISO field 41 | Generator | Derived hash |
-| Card identity | HMAC token | Generator | HMAC token |
-| Merchant | ISO field 42 | Generator | Derived hash |
-| RTT | Client timestamp proxy | None | Deterministic pseudo-RTT |
-| Jitter / burst | Measured | Flow replay | Flow replay over derived timestamps |
-| Payload entropy | Measured | Synthetic bytes | Synthetic bytes |
-| Labels | None (live) | Generator | `isFraud` |
-| Suitable for | Demo / latency | Development | Model benchmark |
+```bash
+python -m pip install kaggle
+kaggle datasets download -d mlg-ulb/creditcardfraud -p data --unzip
+```
 
-When writing up results, label each table with its source and state which
-columns are derived. A reviewer should be able to tell immediately whether a
-number came from a socket or from a CSV transformation.
+The adapter default is `data/creditcard.csv`. Use `--ulb-csv` for the verified full file. Required columns are `Time`, `Amount`, and `Class`; `V1`–`V3`, when present, are used to derive pseudo-entities. The other PCA columns remain available for future ablations but are not all passed into the current GNN.
 
----
+Train and evaluate:
 
-## 5. Suggested experiments
+```bash
+python -m finnet train --source ulb \
+  --ulb-csv data/original_ulb/creditcard.csv \
+  --max-events 284807 --epochs 12 \
+  --output artifacts/ulb_full_gnn.pt
 
-1. **Graph ablation:** entity features only vs. telemetry only vs. full 24-D.
-2. **Relation ablation:** remove transaction hub edges, or remove fan-out
-   counters, and measure PR-AUC.
-3. **Snapshot size:** 32 / 64 / 128 / 256 nodes vs. latency and recall.
-4. **Temporal vs. random split:** quantify leakage.
-5. **Threshold sensitivity:** precision/recall and quarantine volume across the
-   policy bands.
-6. **Latency:** p50/p95/p99 for graph + GNN at 1k/10k/100k retained transactions.
-7. **Concept drift:** train on early IEEE-CIS weeks, test on later weeks.
-8. **Attack-type breakdown:** card testing vs. botnet vs. takeover recall.
+python -m finnet baseline-run --source ulb \
+  --ulb-csv data/original_ulb/creditcard.csv \
+  --max-events 284807 \
+  --model artifacts/ulb_full_gnn.pt \
+  --protocol temporal --calibration-method none \
+  --json-out artifacts/ulb_original_downloaded.verification.json
+```
 
-Record the exact command, seed, event cap, and checkpoint hash for each run.
+The current full-data run uses 227,845 training events and a 300-snapshot holdout from 56,962 test events. The holdout contains 75 frauds and 225 normal transactions. ULB has no real card, device, merchant, or IP fields; derived pseudo-entities are not recovered payment identities.
 
----
+## 5. Evaluation methods
 
-## 6. Licensing and ethics
+Common commands:
 
-- IEEE-CIS is distributed under the Kaggle competition rules. Review them before
-  redistribution. Do not commit the CSVs to this repository.
-- `data/*.csv`, `data/*.zip` and `data/*.parquet` are gitignored.
-- The default `pan_salt` is a placeholder. Change it before any real use and keep
-  it out of version control.
-- Never run the gateway against real cardholder data without a security and
-  compliance review.
-- Derived identifiers are pseudonymous, not anonymous. Treat them as sensitive.
+```bash
+# Baseline comparison
+python -m finnet baseline-run --source ulb \
+  --ulb-csv data/original_ulb/creditcard.csv \
+  --max-events 284807 --model artifacts/ulb_full_gnn.pt
+
+# JSON calibration
+python -m finnet calibrate --source ulb \
+  --ulb-csv data/original_ulb/creditcard.csv \
+  --max-events 284807 --model artifacts/ulb_full_gnn.pt \
+  --method isotonic --output artifacts/ulb_calibrator.json
+
+# Evasive-attack robustness
+python -m finnet attack-eval --source ulb \
+  --ulb-csv data/original_ulb/creditcard.csv \
+  --max-events 284807 --model artifacts/ulb_full_gnn.pt
+
+# Bootstrap fixed ensembles
+make ensemble-bootstrap
+```
+
+Events are sorted by timestamp. The default temporal split is 80% train / 20% test. Training snapshots are capped at 20,000 and test snapshots at 5,000; fraud is retained by stratified sampling. Average precision is the primary metric. Dollar recall, expected cost, Brier, log loss, ECE/MCE, review budgets, and attack-specific recall are supplementary.
+
+Thresholds reported in `PERFORMANCE.md` are diagnostic and were measured on the same holdout. Before deployment, select a threshold on a separate validation set and then evaluate once on test.
+
+## 6. Licensing and privacy
+
+- IEEE-CIS follows Kaggle competition rules.
+- ULB and PaySim terms are those on their dataset pages.
+- ULB/PaySim mirrors are not owned by this project.
+- Do not commit CSVs, credentials, Kaggle tokens, TLS keys, MAC secrets, or production PANs.
+- Change the development `pan_salt` before any real use.
+- Derived identifiers are pseudonymous, not anonymous.
+
+Dataset citations are in `../sources.md`. Measured results are in `PERFORMANCE.md`.

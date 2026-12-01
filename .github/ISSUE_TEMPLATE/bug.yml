@@ -5,7 +5,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: Do not report vulnerabilities or paste raw card data in a public issue. Use SECURITY.md.
+      value: Do not report vulnerabilities or paste raw card data in a public issue.
   - type: textarea
     attributes:
       label: Reproduction

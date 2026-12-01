@@ -1,645 +1,189 @@
-# FinNet-GNN Architecture
+# Architecture
 
-This document describes the runtime design of the gateway: the wire protocol, the
-online telemetry pipeline, the dynamic graph, the inductive GNN, the mitigation
-loop, and the concurrency/latency decisions that let scoring fit inside a 20 ms
-budget.
+## Request path
 
-All file references are relative to `src/finnet/`.
-
----
-
-## 1. Design goals and constraints
-
-| Goal | Constraint | Design response |
-|---|---|---|
-| Parse real card traffic | ISO-8583 is binary and bitmap-driven | Explicit codec with primary/secondary bitmap decoding, no lenient skipping |
-| Score fraud in real time | Hard 20 ms inference window | 128-node local subgraph, 2-layer GNN, inline inference, budget guard |
-| Detect unseen entities | New cards/terminals appear constantly | Inductive subgraph export; no entity-ID embedding table |
-| Resist card rotation | Fraud rotates cards to evade per-card rules | Flow keyed by `(subnet, device)`, fan-out counters across cards |
-| Bound memory | Traffic is unbounded | TTL and capacity limits on flows, transaction nodes, entities, fan-out sets |
-| Stay available | A model or firewall error must not kill the gateway | Fail-open engine policy, heuristic fallback scorer, audited firewall adapter |
-| Preserve privacy | Raw PANs must never reach the graph | Keyed HMAC-SHA256 PAN tokens |
-
-Non-goals are listed in the top-level `README.md` (production PCI-DSS
-authorisation, HSM/TLS integration, full ISO-8583 coverage).
-
----
-
-## 2. Component map
-
-```
-                    ┌──────────────────────────────┐
-   TCP bytes ──────►│ server.GatewayServer         │
-                    │  asyncio / uvloop            │
-                    │  2-byte frame length         │
-                    └──────────────┬───────────────┘
-                                   │ ISO8583Message
-                    ┌──────────────▼───────────────┐
-                    │ iso8583.ISO8583Codec         │
-                    │  MTI, bitmap, field schema   │
-                    │  PAN tokenisation            │
-                    └──────────────┬───────────────┘
-                                   │ decoded message
-                    ┌──────────────▼───────────────┐
-                    │ engine.GatewayEngine         │
-                    │  orchestration + metrics     │
-                    └───┬───────────┬──────────┬───┘
-                        │           │          │
-          ┌─────────────▼──┐  ┌─────▼──────┐  ┌▼─────────────┐
-          │ telemetry      │  │ graph      │  │ scorer       │
-          │ FlowTelemetry  │  │ Dynamic    │  │ RiskScorer   │
-          │ RTT/jitter/    │  │ Transaction│  │ GNN + budget │
-          │ burst/entropy  │  │ Graph      │  │ + fallback   │
-          └────────────────┘  └─────┬──────┘  └──────┬───────┘
-                                    │ GraphSnapshot  │ score
-                                    └────────┬───────┘
-                                   ┌─────────▼─────────┐
-                                   │ policy.PolicyEngine│
-                                   │ allow/throttle/    │
-                                   │ quarantine/terminate│
-                                   └─────────┬─────────┘
-                                             │ intent
-                                   ┌─────────▼─────────┐
-                                   │ firewall adapter   │
-                                   │ audit | pf | iptables│
-                                   └───────────────────┘
+```text
+TCP client
+  |
+  v
+2-byte big-endian length + ISO-8583 payload
+  |
+  v
+GatewayServer (asyncio; optional uvloop)
+  |
+  v
+ISO8583Codec (MTI, bitmap, fields, PAN tokenisation)
+  |
+  v
+GatewayEngine
+  +-- FlowTelemetry
+  +-- DynamicTransactionGraph
+  +-- RiskScorer -> RelationalSAGEConv layers -> risk head
+  |
+  v
+PolicyEngine
+  +-- token bucket / repeat-offender check
+  +-- quarantine store
+  +-- FirewallAdapter (audit | pf | iptables)
+  |
+  v
+ISO 0210 response and/or socket close; optional upstream relay
 ```
 
-Supporting modules:
+### L4 server
 
-- `config.py` — frozen dataclasses, strict YAML loading, unknown-key rejection.
-- `features.py` — the single 24-feature schema shared by graph, model, trainer and explainer.
-- `metrics.py` — dependency-free Prometheus exposition and `/healthz`.
-- `upstream.py` — optional ISO-8583 relay for allowed traffic.
-- `data/` — synthetic generator and IEEE-CIS adapter producing the same `TransactionEvent`.
+`src/finnet/server.py` uses `asyncio.start_server`, accepts at most `server.max_connections`, reads exactly two length bytes and then exactly the payload length, rejects empty or oversized frames, applies idle and request timeouts, and isolates a bad socket from other connections. It installs `uvloop` when available unless `server.use_uvloop=false`. Inline inference is the default; a worker-thread mode is available.
 
----
+### ISO-8583
 
-## 3. Wire protocol and ISO-8583 codec
+`src/finnet/iso8583.py` implements a practical subset: four-digit MTI, primary and secondary bitmaps, fixed, LLVAR, LLLVAR, and binary fields, field-length checks, unknown-field rejection, trailing-byte rejection, `0200 -> 0210`, response code field 39, and test source-network field 61. It is not a complete ISO-8583 implementation.
 
-### 3.1 Framing
+Card identifiers used by the graph are stable keyed HMAC-SHA256 pseudonyms. The default salt is a development value and must be replaced. Raw PANs, CVV, PIN, and tracks are not model features and must not be logged. Protocol fields still need appropriate security controls.
 
-Every message on the TCP stream is prefixed with a 2-byte big-endian unsigned
-length (`struct >H`). The server enforces:
+### Telemetry
 
-- `length > 0`
-- `length <= server.max_frame_bytes` (default 64 KiB)
-- the body must arrive within `server.idle_timeout_s`
+`src/finnet/telemetry.py` keeps a bounded table keyed by `(subnet, device)`. Per flow it computes inter-arrival time, EWMA jitter, burst velocity, arrival rate, byte entropy, RTT estimate, age, count, and mean payload size. RTT is an application proxy unless a trusted upstream supplies a measurement. Untrusted client timestamps are clamped. `server.trust_client_subnet` is test-only; production uses the socket peer address.
 
-The codec also supports `encode_frame` / `decode_frame` so tests and the
-simulator exercise the exact framing used on the wire.
+### Dynamic graph
 
-### 3.2 Message model
+`src/finnet/graph.py` stores `SUBNET`, `DEVICE`, `CARD`, `MERCHANT`, and `TRANSACTION` nodes. Four persistent entities are linked and connected to a transient transaction hub. Seven undirected message-passing relations are used:
 
-`ISO8583Message` stores:
+1. subnet-device;
+2. device-card;
+3. card-merchant;
+4. transaction-subnet;
+5. transaction-device;
+6. transaction-card;
+7. transaction-merchant.
 
-- `mti` — 4 ASCII digits
-- `fields` — `dict[int, str | bytes]`
-- `raw` — original payload
-- `received_at`
+Entity fan-out sets, repeat counts, TTL pruning, entity caps, and transaction caps bound memory. Community tracking is approximate after deletions. `snapshot()` exports a detached 2-hop neighbourhood, at most 128 nodes by default, re-indexed locally. Original entity IDs are not model features. Unseen entities can therefore be scored inductively.
 
-Convenience properties expose `amount`, `amount_minor`, `masked_pan`,
-`terminal_id` (field 41), `merchant_id` (field 42), `stan` (field 11),
-`response_code` (field 39), `currency` (field 49), and the untrusted client
-timestamp from private field 62.
+## ML architecture
 
-### 3.3 Decoding
+The same `TransactionEvent` schema feeds offline training and online serving. The ML path is separate from the TCP path so a checkpoint trained on any adapter can be served through the same ISO gateway.
 
-1. Require at least 12 bytes (4-byte MTI + 8-byte primary bitmap).
-2. Validate the MTI is four digits.
-3. Read the primary bitmap. Bit 1 is the secondary-bitmap indicator.
-4. When present, read the secondary bitmap (fields 65–128).
-5. Iterate fields 2..64 (or 2..128), and for each set bit:
-   - look up `FIELD_SPECS`; an unknown field raises `ISO8583Error` rather than
-     silently desynchronising the rest of the message;
-   - read fixed, LLVAR (2-digit length) or LLLVAR (3-digit length) data;
-   - binary fields (e.g. 52 PIN block, 64 MAC) are returned as `bytes`.
-6. Reject trailing bytes: `offset != len(payload)` is an error. This turns a
-   malformed length prefix into a loud failure instead of data corruption.
+```mermaid
+flowchart LR
+    subgraph OFFLINE[Offline training]
+        A["Synthetic generator<br/>IEEE-CIS / PaySim / ULB CSV"] --> B["TransactionEvent"]
+        B --> C["Temporal or entity split"]
+        C --> D["Time-ordered graph replay"]
+        D --> E["Snapshot sampler<br/>fraud retained, normal capped"]
+        E --> F["Train samples"]
+        E --> G["Test samples"]
+        F --> H["RiskGNN training<br/>BCEWithLogits + pos_weight"]
+        H --> I["Checkpoint + report JSON"]
+        F --> J["57-feature structural matrix"]
+        G --> J
+        J --> K["Classical baselines<br/>logistic, HistGB, LightGBM, XGBoost, CatBoost"]
+        K --> L["AP / ROC-AUC / cost / bootstrap"]
+    end
 
-Supported fields cover common card-authorisation traffic (PAN, processing code,
-amount, transmission time, STAN, MCC, POS entry mode, acquirer ID, track 2, RRN,
-response code, terminal ID, merchant ID/name, currency, EMV data, private fields
-60–63, MACs, and more). See `FIELD_SPECS` in `iso8583.py`.
+    subgraph ONLINE[Online serving]
+        M["ISO-8583 0200 over TCP"] --> N["GatewayServer + codec"]
+        N --> O["GatewayEngine"]
+        O --> P["FlowTelemetry"]
+        O --> Q["DynamicTransactionGraph"]
+        P --> Q
+        Q --> R["GraphSnapshot"]
+        R --> S["RiskScorer"]
+        S --> T["Optional JSON calibrator"]
+        T --> U["PolicyEngine"]
+        U --> V["ISO 0210 response<br/>throttle / quarantine / close"]
+    end
 
-### 3.4 Encoding
-
-`encode` validates:
-
-- MTI is four digits;
-- field 1 is never supplied (it is the secondary-bitmap indicator);
-- every field exists in the schema;
-- fixed fields have exactly the schema length;
-- variable fields do not exceed the schema maximum;
-- binary fields receive `bytes`, text fields receive `str` (ASCII only).
-
-The secondary bitmap is set automatically when any field > 64 is present.
-
-### 3.5 Responses
-
-`make_response` maps request MTI to response MTI (`0200 → 0210`, `0100 → 0110`,
-etc.), copies a safe subset of request fields (`_COPY_TO_RESPONSE`), sets field
-39 to the response code, and writes the decision into field 60 as:
-
-```
-action=<ALLOW|THROTTLE|QUARANTINE>;score=<0..1>;reason=<text>
+    I --> S
 ```
 
-TERMINATE responses are not sent; the socket is closed.
+`scripts/champion_study.py`, `scripts/gnn_tune.py`, and `scripts/ensemble_bootstrap.py` reuse this path and keep generated artifacts under `artifacts/`. Mermaid source stays readable if the viewer does not render diagrams.
 
-### 3.6 Privacy
+### Model
 
-`tokenize_pan(pan, salt)` returns `card_<20 hex chars>` from HMAC-SHA256. The raw
-PAN exists only inside the request object for the duration of processing. Graph
-keys, logs and checkpoints contain tokens only. The response still echoes the
-PAN because an acquirer protocol requires it; this is an ISO-8583 protocol
-property, not a graph feature.
+`src/finnet/model.py` defines `RiskGNN`. Each `RelationalSAGEConv` layer combines self features with relation-aware mean neighbour aggregation, relation embeddings, edge weights, optional risk gating, layer normalisation, and ReLU. The default has two layers, hidden width 64, five node-type embeddings, seven relations, 24 inputs per node, and a transaction-level classification head. Optional Time2Vec and history-GRU variants exist but are off by default. `scorer.py` uses CPU inference by default and a deterministic heuristic fallback if the checkpoint is unavailable, inference fails, or the time budget is exceeded. `risk_cascade.py` can add a second local model for uncertain cases.
 
-### 3.7 Untrusted metadata
+### GNN architecture
 
-Two private fields are treated as untrusted claims:
+```mermaid
+flowchart TD
+    X["GraphSnapshot x<br/>N nodes x 24 features"] --> IN["Input projection<br/>Linear 24 to H"]
+    TY["node_types<br/>5 node types"] --> TE["Type embedding<br/>Embedding 5 to H"]
+    IN --> H0["LayerNorm + ReLU + dropout"]
+    TE --> H0
+    TP["time_phase"] -.-> TV["Optional Time2Vec"]
+    TV -.-> H0
 
-- Field 62 may carry `ts_ms=<client milliseconds>` for an RTT proxy.
-  `likely_rtt_ms` accepts it only if `0 <= now - ts <= 60 s`.
-- Field 61 may carry `subnet=<CIDR>;src_ip=<IP>` for the simulator.
-  `client_network_claim` validates both values, but the engine uses them **only**
-  when `server.trust_client_subnet` is true. Production uses the real TCP peer
-  address from `writer.get_extra_info("peername")`.
+    H0 --> L1["RelationalSAGEConv 1"]
+    L1 --> R1["Residual add"]
+    R1 --> L2["RelationalSAGEConv 2"]
+    L2 --> R2["Residual add"]
+    R2 --> TG["Target embedding<br/>select target_index"]
 
----
+    HIS["Optional history GRU<br/>8 steps x 6 features"] -.-> FUSE["Add projected memory"]
+    TG --> FUSE
+    FUSE --> HEAD["Classifier<br/>Linear, ReLU, dropout, Linear"]
+    HEAD --> LOGIT["logit"]
+    LOGIT --> SIG["sigmoid"]
+    SIG --> RISK["risk score in 0..1"]
 
-## 4. Online flow telemetry
-
-`FlowTelemetry` keeps a bounded table keyed by `event.flow_key =
-(subnet, device_id)`. Card and merchant are transaction attributes, not flow
-identifiers: a carding bot that rotates cards still accumulates velocity on its
-device and subnet.
-
-Per observation the flow state updates:
-
-| Signal | Definition |
-|---|---|
-| `inter_arrival_ms` | time since the previous message on this flow |
-| `jitter_ms` | EWMA of absolute change in inter-arrival time |
-| `burst_velocity` | messages in the last `velocity_window_s` (default 1 s) |
-| `arrival_rate` | messages in `rate_window_s` divided by that window (default 5 s) |
-| `payload_entropy` | Shannon entropy of this message in bits/byte (0–8) |
-| `rtt_ms` | EWMA of a valid application RTT proxy |
-| `flow_age_s` | time since the flow was first seen |
-| `flow_count` | messages observed on this flow |
-| `bytes_mean` | running mean payload size |
-
-Jitter and RTT use independent EWMA coefficients (`jitter_alpha`, `rtt_alpha`,
-default 0.2). Arrival timestamps are held in a bounded deque (`maxlen=512`).
-When the flow table exceeds `max_flows` (100k), the oldest 10% of flows are
-evicted.
-
-Entropy is computed per message from the raw payload byte histogram. It is a
-property of the current message, not accumulated state, and is attached with
-`dataclasses.replace`.
-
-The telemetry table is guarded by an `RLock` because the gateway may run
-inference inline on the event loop or in a worker thread.
-
----
-
-## 5. Dynamic multipartite graph
-
-### 5.1 Node and relation types
-
-```
-NodeType        Relation
-0 SUBNET        0 SUBNET_DEVICE
-1 DEVICE        1 DEVICE_CARD
-2 CARD          2 CARD_MERCHANT
-3 MERCHANT      3 TX_SUBNET
-4 TRANSACTION   4 TX_DEVICE
-                5 TX_CARD
-                6 TX_MERCHANT
+    subgraph CONV["Inside each RelationalSAGEConv"]
+        direction TB
+        HIN["h"] --> SELF["self_lin h"]
+        HIN --> SRC["source-node h"]
+        ER["edge_type"] --> REL["relation embedding"]
+        SRC --> NEI["neigh_lin h + relation embedding"]
+        REL --> NEI
+        EW["edge_weight<br/>clamped 0.05..1"] --> MUL
+        NEI --> MUL
+        RG["Optional risk gate<br/>from x[:, 4]"] -.-> MUL
+        MUL --> MEAN["Mean aggregation<br/>index_add_ by destination"]
+        SELF --> SUM["self + neighbour mean + bias"]
+        MEAN --> SUM
+        SUM --> LN["LayerNorm -> ReLU -> Dropout"]
+    end
 ```
 
-A transaction creates or touches four persistent entity nodes (subnet, device,
-card, merchant) and one transient transaction node. Entity links are layered
-(`subnet—device—card—merchant`) and the transaction node is a hub connected to
-all four. Edges are stored in both directions for message passing and carry a
-repeat count. `EdgeState.weight = min(1, 0.35 + 0.2·ln(1 + count))` dampens
-one-off links while preserving repeated relationships.
-
-### 5.2 Fan-out counters
-
-Each entity keeps a `counterparts: dict[NodeType, set[int]]`. This is the key
-fraud signal that simple rate limits miss:
-
-- one subnet/device touching many cards → card testing;
-- one card touching many merchants/devices → account takeover or botnet reuse.
-
-Counters are capped at `fanout_cap` (4096) per `(entity, type)` pair, which also
-bounds memory for a deliberate fan-out flood.
-
-### 5.3 Memory bounding
-
-- Transaction nodes are queued in insertion order and pruned when older than
-  `tx_ttl_s` (900 s) or when the queue exceeds `max_tx_nodes` (50k).
-- Entity growth is checked every 256 additions; if entities exceed
-  `max_entities` (200k), the least-recently-seen 5% (at least the excess) are
-  removed.
-- Removal drops the node's index entry and adjacency links; counterpart sets
-  are cleaned for entity eviction.
-
-### 5.4 Snapshot export (inductive)
-
-For a target transaction node, `snapshot()`:
-
-1. Runs a breadth-first search up to `snapshot_hops` (2), visiting neighbours in
-   descending `last_seen` order.
-2. Stops at `max_snapshot_nodes` (128).
-3. Re-indexes the selected nodes 0..N-1 and builds:
-   - `x` — `(N, 24)` float32 feature matrix;
-   - `node_types` — `(N,)` int64;
-   - `edge_index` — `(2, E)` int64;
-   - `edge_type` — `(E,)` int64;
-   - `edge_weight` — `(E,)` float32;
-   - `target_index` — local index of the transaction;
-   - `node_ids` — original graph IDs (diagnostics only);
-   - `timestamp`.
-
-The model never receives original node IDs, so a never-before-seen entity is
-scored inductively from its features and local topology. Snapshots are detached
-NumPy arrays, safe to hand to a worker thread or batch collator.
-
-### 5.5 Risk feedback
-
-After a score is produced, `update_risk(tx_node_id, score)` applies an EWMA
-(`risk_ewma_alpha = 0.25`) to the transaction and its direct entity neighbours.
-This becomes a feature on **future** snapshots. The value fed back online is a
-label-free topology/telemetry prior (`heuristic_score`), never the online GNN
-output and never a label, so the online graph state matches the offline training
-replay. The policy itself is driven only by the GNN score.
-
----
-
-## 6. Feature schema (24 dimensions)
-
-All features are shared through `features.NODE_FEATURE_NAMES`.
-
-### Entity features (0–7)
-
-| Index | Name | Meaning |
-|---:|---|---|
-| 0 | `degree_log` | `log1p` of current graph degree |
-| 1 | `tx_count_log` | `log1p` of lifetime transactions on the entity |
-| 2 | `recency_s_log` | `log1p` seconds since the entity was last seen |
-| 3 | `avg_amount_log` | `log1p` of mean transaction amount |
-| 4 | `risk_ewma` | propagated risk in [0, 1] |
-| 5 | `distinct_counterparts_log` | `log1p` of distinct counterpart entities |
-| 6 | `blocked` | 1 if the entity is inside an active block window |
-| 7 | `tenure_s_log` | `log1p` seconds since first seen |
+Default settings use two layers, hidden width 64, seven relation embeddings, and no Time2Vec, risk gate, history GRU, or cascade. Dashed arrows are optional paths. Original graph node IDs, transaction labels, and future outcomes are not inputs to the model.
 
-### Flow and transaction features (8–15)
-
-| Index | Name | Meaning |
-|---:|---|---|
-| 8 | `amount_log` | `log1p` transaction amount |
-| 9 | `hour_sin` | cyclical hour-of-day sine |
-| 10 | `hour_cos` | cyclical hour-of-day cosine |
-| 11 | `interarrival_ms_log` | `log1p` milliseconds since previous flow message |
-| 12 | `jitter_ms_log` | `log1p` inter-arrival jitter |
-| 13 | `burst_velocity_log` | `log1p` messages in the velocity window |
-| 14 | `arrival_rate_log` | `log1p` messages per second |
-| 15 | `payload_entropy` | byte entropy / 8, in [0, 1] |
-
-### Context and topology features (16–23)
-
-| Index | Name | Meaning |
-|---:|---|---|
-| 16 | `rtt_ms_log` | `log1p` RTT proxy |
-| 17 | `new_subnet` | first time this subnet is seen |
-| 18 | `new_device` | first time this device is seen |
-| 19 | `new_card` | first time this card token is seen |
-| 20 | `new_merchant` | first time this merchant is seen |
-| 21 | `subnet_card_fanout_log` | `log1p` distinct cards on the subnet |
-| 22 | `device_card_fanout_log` | `log1p` distinct cards on the device |
-| 23 | `card_merchant_fanout_log` | `log1p` distinct merchants on the card |
+### 24-feature schema
 
-Transaction nodes use the transaction variant of the feature builder; entity
-nodes use the entity variant. Numeric inputs are passed through `log1p_safe`,
-which maps non-finite or non-positive values to 0.0 and caps very large values.
+`src/finnet/features.py` defines `NODE_FEATURE_NAMES`. Features are:
 
----
+- entity: `degree_log`, `tx_count_log`, `recency_s_log`, `avg_amount_log`, `risk_ewma`, `distinct_counterparts_log`, `blocked`, `tenure_s_log`;
+- transaction/network: `amount_log`, `hour_sin`, `hour_cos`, `interarrival_ms_log`, `jitter_ms_log`, `burst_velocity_log`, `arrival_rate_log`, `payload_entropy`, `rtt_ms_log`;
+- topology/newness: `new_subnet`, `new_device`, `new_card`, `new_merchant`, `subnet_card_fanout_log`, `device_card_fanout_log`, `card_merchant_fanout_log`.
 
-## 7. Model
+Risk feedback uses a label-free heuristic, not a future fraud label. Offline replay does not use future events to construct a transaction snapshot.
 
-`model.RiskGNN` is a two-layer inductive relational GraphSAGE network written in
-plain PyTorch (no PyTorch Geometric dependency).
+### Policy
 
-### 7.1 Input projection
+`src/finnet/policy.py` clamps risk to `[0,1]` and applies defaults in this order:
 
-```
-h_i^(0) = Dropout(ReLU(LayerNorm(W_in · x_i + t_{type(i)})))
-```
+| Condition | Action | ISO response | Effect |
+|---|---|---|---|
+| score >= 0.96 | `TERMINATE` | none | quarantine and close socket |
+| score >= 0.86 | `QUARANTINE` | `05` | quarantine, respond, close socket |
+| score >= 0.78 | `SOFT_DECLINE` | `05` | respond without blocking socket |
+| score >= 0.60 | `THROTTLE` | `96` | token bucket and delay; repeat offenders can escalate |
+| score >= 0.55 | `REVIEW` | `05` | defer to analyst |
+| score >= 0.45 | `STEP_UP` | `05` | require customer authentication |
+| otherwise | `ALLOW` | `00` | authorise/forward |
 
-- `W_in: 24 → 64`
-- `t` is an embedding for the five node types
-- LayerNorm stabilises heterogeneous feature scales
-- Dropout defaults to 0.15
+Defaults are token capacity 20, refill 6/s, throttle penalty 40 ms, quarantine TTL 300 s, 60 s violation window, and 4 violations before repeat-offender quarantine. Bucket exhaustion can terminate a subnet. `allow_threshold` exists in configuration but effective allow is `score < step_up_threshold`. `policy.shadow_mode` records actions while forcing served `ALLOW`. `policy.fail_open_on_timeout` defaults to lab-permissive behaviour and must be false for production. OS firewall mutation is opt-in; in-process quarantine is authoritative.
 
-### 7.2 Relational message passing
+### Training and evaluation
 
-For each layer ℓ and node *i*:
+`src/finnet/training.py` sorts events by timestamp, performs temporal splitting by default, supports card/device/merchant holdouts, replays history, applies optional rejection weighting, samples snapshots, and trains with binary cross-entropy. `pos_weight = min(20, normal/fraud)`. `evaluation.py` computes AP, ROC-AUC, Brier, log loss, calibration, confusion, cost, review-budget, community, and per-attack metrics where available. `baselines.py` compares GNNs with logistic regression, histogram gradient boosting, LightGBM, XGBoost, and CatBoost on 57 structural snapshot features; the GNN uses 24 node features per graph node.
 
-```
-m_{j→i} = [W_neigh · h_j^(ℓ) + e_{rel(i,j)}] · w_ij · σ(W_risk · risk_j)
-a_i     = (1 / |N(i)|) · Σ_{j∈N(i)} m_{j→i}
-h_i^(ℓ+1) = Dropout(ReLU(LayerNorm(W_self · h_i^(ℓ) + a_i + b)))
-```
+`calibration.py` writes JSON calibrators with no pickle loading. `attacks.py` runs constrained evasive transformations. `scripts/champion_study.py` is a synthetic multi-seed benchmark. `scripts/gnn_tune.py` tunes on validation while sealing test. `scripts/ensemble_bootstrap.py` evaluates fixed probability, logit, and rank ensembles with 1,000 bootstrap resamples. Ensemble members and thresholds are not selected from test scores. The operating points in `PERFORMANCE.md` are diagnostic; production thresholds must be chosen on validation data.
 
-- `e_r` is a learned embedding per relation (7 relations)
-- `w_ij` is the repeat-count edge weight, clamped to `[0.05, 1.0]`
-- `risk_j` is the source node scalar `risk_ewma`; the risk gate is learnable and disabled by default for backward compatibility
-- if `temporal_encoding` is enabled, a learned Time2Vec projection of the transaction time phase is added after input projection
-- aggregation is a weighted mean via `index_add_`, implemented for both
-  directions of each undirected edge
-- a residual connection (`h + layer(h)`) improves optimisation of the 2-layer stack
-- an empty edge set degrades gracefully to zeros
+## Dataset boundary
 
-### 7.3 Classification head
+Online serving and offline training share `TransactionEvent`. The default offline source is generated synthetic data. Optional adapters read local IEEE-CIS, PaySim, or ULB CSVs. The currently verified full original ULB source has 284,807 events and SHA-256 `76274b691b16a6c49d3f159c883398e03ccd6d1ee12d9d8ee38f4b4b98551a89`; it is not committed. ULB/PaySim fields not present in the source are not invented, and derived subnets, devices, merchants, and cards are pseudo-entities. Measured results distinguish synthetic, original external, and online test data. See `DATASET.md`, `PERFORMANCE.md`, and `../sources.md`.
 
-```
-z = Linear(ReLU(Linear(h_target)))    # 64 → 64 → 1
-p = sigmoid(z)
-```
+## Concurrency and latency
 
-The head reads only the target transaction node's embedding, so one batched
-forward pass can score many snapshots with disjoint node index offsets.
+Flow state and quarantine tables use locks. Graph snapshots are detached. By default scoring runs inline on the event loop, avoiding thread-pool queueing; PyTorch uses one intra-op thread. Worker-thread inference is optional. The scorer measures elapsed inference and applies fallback when over `model.inference_budget_ms` (default 20 ms). `metrics.py` records p50/p95/p99 in-memory. No strict end-to-end socket latency guarantee is made.
 
-### 7.4 Why inductive
+## Privacy and scope
 
-The model has no per-entity embedding table. Identity is resolved to features and
-local relations at snapshot time. This matters because fraud detection sees new
-cards and terminals continuously; a transductive model would fail until
-retraining.
-
-### 7.5 Parameter count
-
-The default configuration has **23,937** trainable parameters; enabling the
-optional risk gate, Time2Vec and in-process cascade modifies the online scorer
-accordingly. The primary path remains small enough for low-millisecond CPU
-inference.
-
----
-
-## 8. Scoring and the 20 ms budget
-
-`scorer.RiskScorer` wraps model loading, inference and failure handling.
-
-### 8.1 Loading
-
-- If the checkpoint path exists, load it with `torch.load`.
-- Validate the checkpoint feature dimension against the runtime schema.
-- Warm up with three dummy forwards so lazy allocation does not hit the first
-  live request.
-- Any load error leaves `model = None` and records `load_error`; the gateway
-  still starts.
-
-### 8.2 Inference
-
-1. Start a `perf_counter` timer.
-2. Convert the snapshot arrays to tensors on the configured device.
-3. Run the GNN under `torch.no_grad()`.
-4. If elapsed time exceeds `model.inference_budget_ms` (20 ms), return the
-   heuristic score with `source="heuristic_timeout"` and `within_budget=false`.
-5. If inference raises, return the heuristic with `source="heuristic_error"`.
-6. Otherwise return `source="gnn"` and `within_budget=true`.
-
-The heuristic is a transparent topology/telemetry prior using burst velocity,
-arrival rate, new-entity flags, fan-out, amount and entropy. It is never labelled
-as a GNN result.
-
-### 8.3 Explanation
-
-`explain()` differentiates the target logit with respect to the input feature
-matrix and reports `gradient × value` for the top-k features. This is a local
-linear attribution, useful for analyst review and dissertation examples. It is
-computed off the decision path.
-
-### 8.4 Calibration, shadow mode and cascade routing
-
-`finnet calibrate` fits an isotonic, Platt or temperature calibrator on a train
-split and serializes it as JSON. A gateway started with
-`--calibrator artifacts/calibrator.json` applies that mapping before policy
-scoring, leaving raw and calibrated probabilities in the decision log. A
-temperature is computed from logit scaling; isotonic and Platt are loaded from a
-JSON parameter document rather than executable pickle data.
-
-`policy.shadow_mode` records the action the GNN would have chosen but forces an
-allow/serve response. The original action is preserved in `shadow_action` and the
-audit log so operators can quantify projected enforcement before enabling it.
-Shadow mode does not quarantine or mutate the graph block window.
-
-When `model.cascade_checkpoint` is set, `GatewayEngine` swaps its scorer for
-`RiskCascade`. Confident transactions keep the fast path; ambiguous scores call
-the optional larger model and fuse probabilities. The cascade is in-process and
-bounded by the same 20 ms budget.
-
-### 8.5 TLS, MAC and replay controls
-
-`server.tls_enabled` protects the ISO socket with asyncio TLS termination;
-`require_client_certificate` adds mutual-TLS authentication. Optional
-`server.mac_required` verifies a FinNet sidecar HMAC before ISO decoding.
-`server.replay_protection` returns cached decisions for repeated STAN/RRN/
-merchant/amount fingerprints. These controls are implementation hooks, not a
-PCI-DSS or EMV certification.
-
----
-
-## 9. Policy and closed-loop mitigation
-
-`policy.PolicyEngine` evaluates the GNN score in descending severity.
-
-| Score band | Action | Socket | ISO response | Side effects |
-|---|---|---|---|---|
-| `< 0.40` | `ALLOW` | keep open | `00` | none |
-| `0.45 – 0.55` | `STEP_UP` | keep open | `05` | customer-authentication action; no final authorisation |
-| `0.55 – 0.60` | `REVIEW` | keep open | `05` | analyst review; no final authorisation |
-| `0.60 – 0.78` | `THROTTLE` | keep open | `96` | consume a token; add 40 ms + burst-based delay |
-| `0.78 – 0.86` | `SOFT_DECLINE` | keep open | `05` | decline; customer may retry after later authentication |
-| `0.86 – 0.96` | `QUARANTINE` | send then close | `05` | add CIDR to TTL quarantine; firewall intent |
-| `>= 0.96` | `TERMINATE` | close immediately | none | quarantine + firewall intent |
-
-Additional rules:
-
-- **Precheck:** every new connection and every message checks the subnet against
-  the quarantine table. A quarantined subnet is terminated before parsing.
-- **Token bucket:** one bucket per subnet, capacity 20, refill 6 tokens/s.
-  Capacity/refill are independent of the attack score; exhaustion escalates a
-  throttled subnet to termination + quarantine.
-- **Repeat offender:** repeated throttles inside `violation_window_s` (60 s);
-  reaching `violations_to_quarantine` (4) promotes the subnet to quarantine.
-- **Quarantine TTL:** 300 s. The in-process store is authoritative; expiry is
-  lazy on read.
-- **Graph feedback:** a blocked subnet is marked in the graph for the TTL so the
-  `blocked` node feature reflects it.
-
-### 9.1 Firewall adapter
-
-`firewall.FirewallAdapter` supports three backends:
-
-- `audit` (default): append intent JSON to `artifacts/firewall.jsonl`, never touch
-  the host.
-- `pf` (macOS): `pfctl -t finnet_quarantine -T add <cidr>`.
-- `iptables` (Linux): `iptables -I INPUT -s <cidr> -j DROP`.
-
-OS mutation only happens when `policy.enable_os_firewall` is true. The adapter
-times out commands (`firewall_command_timeout_s`, 3 s), checks that the binary
-exists, records success/failure, and never raises into the gateway. See
-[FIREWALL.md](FIREWALL.md) for operational setup and safety.
-
-### 9.2 Failure policy
-
-Engine-level exceptions produce a fail-open ALLOW when
-`policy.fail_open_on_timeout` is true (default), preserving availability; set it
-to false for fail-closed behaviour. The server also enforces a per-message
-`request_timeout_s` (1 s) and counts deadlines as protocol/engine errors.
-
----
-
-## 10. Concurrency and latency design
-
-### 10.1 Event loop
-
-`GatewayServer` is a single `asyncio` server (optionally on `uvloop`). Per
-connection:
-
-1. Acquire a `Semaphore` slot (`max_connections`, 2000).
-2. Check the peer subnet against quarantine.
-3. Loop: read 2-byte header, read body, decode, process, write response.
-
-The connection loop is sequential per socket, which is correct for ISO-8583
-request/response and keeps ordering deterministic.
-
-### 10.2 Inline inference
-
-`server.inline_inference` defaults to `true`. The GNN forward pass for a 128-node
-subgraph is hundreds of microseconds on CPU, so running it inline avoids:
-
-- thread-pool queueing latency,
-- GIL hand-off jitter,
-- unbounded executor backlog under attack,
-- per-request future allocation.
-
-`worker_threads` and the `ThreadPoolExecutor` remain available for larger models
-or accelerators; setting `inline_inference: false` restores worker dispatch.
-
-### 10.3 Why latency stays low
-
-- **Bounded subgraph:** at most 128 nodes and a few hundred edges.
-- **Small model:** 23.9k parameters, 24-dim input, 64-dim hidden state.
-- **No ID lookup:** snapshots are pure tensors; no sparse embedding gather.
-- **Warm tensors:** the model is warmed at startup.
-- **Cheap features:** `log1p`, EWMA and set counters; no external calls.
-- **Hot-path logging:** decision logs use a persistent line-buffered handle;
-  O(graph) metric gauges are refreshed every 128 messages, not per message.
-- **Separate concerns:** explanation and report generation are off the hot path.
-
-Measured on the workspace CPU (`finnet benchmark --iterations 2000`):
-
-| Stage | p50 | p95 | p99 |
-|---|---:|---:|---:|
-| Graph update + snapshot + GNN + score | 0.856 ms | 1.250 ms | 1.416 ms |
-| GNN forward only | 0.292 ms | 0.343 ms | 0.390 ms |
-
-All 2000 iterations completed inside 20 ms with zero fallbacks.
-
-Note that end-to-end **socket** latency in the simulator can exceed 20 ms because
-the THROTTLE policy intentionally sleeps 40+ ms and attack workers queue behind
-each other. The 20 ms SLA applies to model scoring, not to a deliberately
-delayed throttled response.
-
-### 10.4 Ordered request/response flow
-
-```
-client                      server                         engine
-  |-- len + 0200 ------------>|                              |
-  |                           |-- decode ------------------>|
-  |                           |-- precheck subnet --------->|
-  |                           |-- process ----------------->|
-  |                           |     telemetry.update        |
-  |                           |     graph.add_transaction   |
-  |                           |     graph.snapshot          |
-  |                           |     scorer.predict (GNN)    |
-  |                           |     policy.decide           |
-  |                           |     graph.update_risk       |
-  |                           |<-- EngineResult ------------|
-  |<-- len + 0210 ------------|                              |
-  |    (or close)             |                              |
-```
-
----
-
-## 11. Observability
-
-`metrics.Metrics` is thread-safe and supports counters, gauges, and histograms
-with labels. The metrics server exposes:
-
-- `GET /metrics` — Prometheus text format, including
-  `finnet_messages_total`, `finnet_actions_total{action}`,
-  `finnet_errors_total{stage}`, `finnet_inference_fallbacks_total{source}`,
-  `finnet_e2e_latency_ms`, `finnet_inference_latency_ms`, `finnet_risk_score`,
-  graph gauges, active connections and uptime;
-- `GET /healthz` (or `/health`) — JSON status with engine summary.
-
-`artifacts/decisions.jsonl` is an append-only decision log with event IDs,
-tokenised entities, score, source, action, latency, budget flag and error.
-`artifacts/firewall.jsonl` records firewall intent.
-
----
-
-## 12. Training pipeline
-
-`training.py`:
-
-1. Load events (synthetic or IEEE-CIS) and sort by timestamp.
-2. Split by time (`train_fraction`, default 0.8); if one side has no fraud, move
-   the boundary to the nearest fraud without reversing time.
-3. Replay training events through the same graph and telemetry code used online.
-4. Retain a stratified sample: fraud up to the cap, normals at
-   `negative_ratio` (default 3.0) times the retained fraud count.
-5. Train with `BCEWithLogitsLoss` and positive class weighting
-   (`min(20, negative/positive)`), AdamW, cosine schedule, gradient clipping.
-6. Evaluate on the held-out tail with ROC-AUC, PR-AUC, precision/recall/F1 at
-   0.5, policy operating points, per-attack-type recall, and the best threshold
-   at ≤ 1% false-positive rate.
-7. Save checkpoint, JSON report, and compressed test scores.
-
-Offline risk feedback uses `scorer.heuristic_score`, which contains no labels and
-no model output. This keeps the graph feature distribution consistent between
-training and serving.
-
----
-
-## 13. Determinism and reproducibility
-
-- Synthetic generation uses a seeded `random.Random`.
-- Training seeds Python, NumPy, and PyTorch.
-- Event IDs and sorted timestamps make replay order deterministic.
-- Checkpoints include model config, feature names, relation names, source and
-  metrics.
-- The simulator seeds workload construction and per-worker jitter.
-
-GPU kernels can be non-deterministic; the reference configuration is CPU
-(`model.device: cpu`) and one Torch thread for predictable latency.
-
----
-
-## 14. Known limitations
-
-- Only common card-authorisation ISO-8583 fields are implemented.
-- The demo uses an in-process stand-in authorisation unless an upstream is
-  configured; this is not a switch/acquirer connection.
-- IEEE-CIS has no network layer; derived entities and pseudo-RTT are synthetic.
-- RTT is an application-layer proxy, not kernel `TCP_INFO`.
-- The OS firewall adapter is minimal and not a hardened packet-filter manager.
-- Token buckets and quarantine are per-process; horizontal scaling would need a
-  shared store (e.g. Redis) and a control plane.
-- Attack simulation is local and synthetic, not a real botnet.
+No real-world performance is claimed from synthetic tests. No PCI-DSS, EMV, HSM, network-token, acquirer, or regulatory certification is claimed. No OS firewall rule is created unless explicitly enabled. TLS/mTLS, replay protection, and FinNet HMAC sidecar checks are optional code paths, not proof of a complete security review.
